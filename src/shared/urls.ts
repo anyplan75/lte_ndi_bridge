@@ -38,10 +38,10 @@ export function buildUrls(settings: AppSettings, network: NetworkHints): Publish
     const host = pickDirectHost(network, settings.directAdvertise);
     return {
       advertiseHost: host,
-      liveuSrt: `srt://${host}:8890?streamid=${srtStreamId('publish', 'liveu')}&latency=${latency}`,
+      liveuSrt: `srt://${host}:8890?streamid=${srtStreamId('publish', 'liveu')}&latency=${latency}&mode=caller`,
       vidiuRtmp: `rtmp://${host}:1935/vidiu`,
-      readLiveuSrt: `srt://127.0.0.1:8890?streamid=${srtStreamId('read', 'liveu')}&latency=${latency}`,
-      readVidiuSrt: `srt://127.0.0.1:8890?streamid=${srtStreamId('read', 'vidiu')}&latency=${latency}`,
+      readLiveuSrt: `srt://127.0.0.1:8890?streamid=${srtStreamId('read', 'liveu')}&latency=${latency}&mode=caller`,
+      readVidiuSrt: `srt://127.0.0.1:8890?streamid=${srtStreamId('read', 'vidiu')}&latency=${latency}&mode=caller`,
     };
   }
 

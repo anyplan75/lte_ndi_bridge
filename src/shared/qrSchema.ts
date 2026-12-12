@@ -69,7 +69,8 @@ export function buildDirectConnectQr(opts: {
 
   if (protocol === 'srt') {
     const streamid = srtStreamId('publish', 'liveu');
-    const srtUrl = `srt://${host}:8890?streamid=${streamid}&latency=${latencyMs}`;
+    // mode=caller: iOS HaishinKit / 대부분 SRT 센더 호출 모드
+    const srtUrl = `srt://${host}:8890?streamid=${streamid}&latency=${latencyMs}&mode=caller`;
     return {
       v: 1,
       app: QR_APP_ID,
@@ -87,7 +88,8 @@ export function buildDirectConnectQr(opts: {
         tailscale: network.tailscaleIp,
         custom: opts.customHost?.trim() || null,
       },
-      note: '같은 Wi‑Fi·유선망 또는 Tailscale이 필요합니다. 공유기 포트포워딩(UDP 8890)이 필요할 수 있습니다.',
+      note:
+        '같은 Wi‑Fi(브리지 LAN) 또는 Tailscale. QR 호스트가 172.31.x(Hyper-V)면 브리지를 재시작하거나 Tailscale/직접 입력으로 192.168.x를 고르세요. UDP 8890.',
     };
   }
 
