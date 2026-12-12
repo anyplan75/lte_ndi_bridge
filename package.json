@@ -127,7 +127,7 @@
     "portable": {
       "artifactName": "LTE-NDI-Bridge-${version}-portable.exe"
     },
-    "buildVersion": "7"
+    "buildVersion": "8"
   },
   "allowScripts": {
     "electron@33.4.11": true,
