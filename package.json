@@ -12,8 +12,10 @@
     "build:renderer": "vite build",
     "build": "npm run build:main && npm run build:renderer",
     "start": "npm run build && electron .",
-    "pack:mac": "npm run build && electron-builder --mac dir",
-    "pack:win": "npm run build && electron-builder --win portable --x64",
+    "pack:mac": "npm run build && electron-builder --mac dir && node scripts/copy-exe-mac.js",
+    "pack:mac-dmg": "npm run build && electron-builder --mac dmg --x64 --arm64",
+    "pack:mas": "npm run build && electron-builder --mac mas",
+    "pack:win": "npm run build && electron-builder --win portable --x64 && node scripts/copy-exe-win.js",
     "vendor:install": "bash scripts/install-vendor.sh",
     "postinstall": "electron-builder install-app-deps || true"
   },
@@ -57,10 +59,13 @@
     ],
     "mac": {
       "category": "public.app-category.video",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
       "target": [
         "dir"
       ],
-      "identity": null,
       "extraResources": [
         {
           "from": "vendor/darwin",
@@ -70,6 +75,17 @@
           ]
         }
       ]
+    },
+    "mas": {
+      "type": "distribution",
+      "category": "public.app-category.video",
+      "entitlements": "build/entitlements.mas.plist",
+      "entitlementsInherit": "build/entitlements.mas.inherit.plist",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "dmg": {
+      "artifactName": "LTE-NDI-Bridge-${version}-mac-${arch}.dmg"
     },
     "win": {
       "target": [
