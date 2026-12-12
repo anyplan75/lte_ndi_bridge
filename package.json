@@ -74,7 +74,11 @@
             "**/*"
           ]
         }
-      ]
+      ],
+      "extendInfo": {
+        "ElectronTeamID": "ZJYZ656BL8"
+      },
+      "identity": "3rd Party Mac Developer Application: JUN CHO (ZJYZ656BL8)"
     },
     "mas": {
       "type": "distribution",
@@ -82,7 +86,12 @@
       "entitlements": "build/entitlements.mas.plist",
       "entitlementsInherit": "build/entitlements.mas.inherit.plist",
       "hardenedRuntime": false,
-      "gatekeeperAssess": false
+      "gatekeeperAssess": false,
+      "provisioningProfile": "build/mac_app_store.provisionprofile",
+      "extendInfo": {
+        "ElectronTeamID": "ZJYZ656BL8"
+      },
+      "identity": "3rd Party Mac Developer Application: JUN CHO (ZJYZ656BL8)"
     },
     "dmg": {
       "artifactName": "LTE-NDI-Bridge-${version}-mac-${arch}.dmg"
@@ -108,7 +117,8 @@
     },
     "portable": {
       "artifactName": "LTE-NDI-Bridge-${version}-portable.exe"
-    }
+    },
+    "buildVersion": "2"
   },
   "allowScripts": {
     "electron@33.4.11": true,
