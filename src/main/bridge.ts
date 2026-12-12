@@ -145,6 +145,10 @@ export class BridgeController {
       id,
       ndiName,
       () => {
+        // Direct: 로컬 RTMP 읽기(SRT 없는 Windows ffmpeg도 가능). Relay: SRT read.
+        if (this.settings.mode === 'direct') {
+          return id === 'liveu' ? 'rtmp://127.0.0.1:1935/liveu' : 'rtmp://127.0.0.1:1935/vidiu';
+        }
         const urls = buildUrls(this.settings, this.network);
         return id === 'liveu' ? urls.readLiveuSrt : urls.readVidiuSrt;
       },

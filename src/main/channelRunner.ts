@@ -1,6 +1,7 @@
-import { ChildProcess, spawn } from 'child_process';
+import { ChildProcess, spawn, spawnSync } from 'child_process';
 import type { ChannelId, ChannelLed, ChannelStats, LatencyMs } from '../shared/types';
 import { resolveBinary } from './paths';
+import { NdiBgraSender, ndiAvailable, prependNdiLibDir } from './ndiSend';
 
 export type RunnerEvent =
   | { type: 'led'; led: ChannelLed }
@@ -8,19 +9,25 @@ export type RunnerEvent =
   | { type: 'auth_failed'; message: string }
   | { type: 'log'; line: string };
 
+/** NDI 송출 고정 해상도 (BGRA 프레임 크기 안정화) */
+const NDI_W = 1280;
+const NDI_H = 720;
+const NDI_FPS = 30;
+
 /**
- * SRT → (mpegts) → ffmpeg → NDI 이름표로 송출.
- * NDI muxer가 없는 ffmpeg면 null 출력으로 수신·통계만 유지하고,
- * 가능하면 시스템/vendor ffmpeg의 NDI 경로를 씁니다.
+ * MediaMTX SRT read → ffmpeg decode → NDI (koffi + Processing.NDI.Lib).
+ * ffmpeg에 libndi muxer가 없어도 시스템/vendor NDI DLL로 실제 송출합니다.
  */
 export class ChannelRunner {
   private srtProc: ChildProcess | null = null;
   private ffProc: ChildProcess | null = null;
+  private ndi: NdiBgraSender | null = null;
   private timer: NodeJS.Timeout | null = null;
   private stopping = false;
   private authFailed = false;
   private udpPort: number;
   private stats: ChannelStats = { resolution: '—', fps: 0, bitrateKbps: 0 };
+  private frameBuf = Buffer.alloc(0);
 
   constructor(
     readonly id: ChannelId,
@@ -36,6 +43,7 @@ export class ChannelRunner {
   start(): void {
     this.stopping = false;
     this.authFailed = false;
+    prependNdiLibDir();
     this.loop();
   }
 
@@ -58,6 +66,15 @@ export class ChannelRunner {
     }
     this.ffProc = null;
     this.srtProc = null;
+    if (this.ndi) {
+      try {
+        this.ndi.destroy();
+      } catch {
+        /* ignore */
+      }
+      this.ndi = null;
+    }
+    this.frameBuf = Buffer.alloc(0);
   }
 
   private scheduleReconnect(ms = 2000): void {
@@ -76,18 +93,44 @@ export class ChannelRunner {
     const readUrl = this.getReadUrl();
 
     if (!ffmpeg) {
-      this.onEvent({ type: 'log', line: `[${this.id}] ffmpeg 없음 — vendor 설치 필요` });
+      this.onEvent({ type: 'log', line: `[${this.id}] ffmpeg 없음 — vendor/win32/bin/ffmpeg.exe 필요` });
       this.scheduleReconnect(3000);
       return;
     }
 
-    // SRT 수신: ffmpeg에 srt가 있으면 직접, 없으면 srt-live-transmit → UDP
-    const ffHasSrt = this.ffmpegSupportsSrt(ffmpeg);
-    let inputArgs: string[];
+    if (!ndiAvailable()) {
+      this.onEvent({
+        type: 'log',
+        line: `[${this.id}] NDI DLL 없음 — vendor/.../lib/Processing.NDI.Lib 또는 NDI Runtime 설치 필요`,
+      });
+      this.scheduleReconnect(5000);
+      return;
+    }
 
+    try {
+      this.ndi = new NdiBgraSender({
+        name: this.ndiName,
+        width: NDI_W,
+        height: NDI_H,
+        fpsN: NDI_FPS,
+        fpsD: 1,
+      });
+      this.onEvent({
+        type: 'log',
+        line: `[${this.id}] NDI 송신 시작 → "${this.ndiName}" (${NDI_W}x${NDI_H}@${NDI_FPS})`,
+      });
+    } catch (e) {
+      this.onEvent({
+        type: 'log',
+        line: `[${this.id}] NDI 송신기 실패: ${e instanceof Error ? e.message : String(e)}`,
+      });
+      this.scheduleReconnect(3000);
+      return;
+    }
+
+    const ffHasSrt = this.ffmpegSupportsSrt(ffmpeg);
     if (ffHasSrt) {
-      inputArgs = ['-fflags', 'nobuffer', '-flags', 'low_delay', '-i', readUrl];
-      this.spawnFfmpeg(ffmpeg, inputArgs);
+      this.spawnFfmpegToNdi(ffmpeg, ['-fflags', 'nobuffer', '-flags', 'low_delay', '-i', readUrl]);
       return;
     }
 
@@ -106,9 +149,7 @@ export class ChannelRunner {
     });
     this.srtProc.stderr?.on('data', (buf: Buffer) => {
       const line = buf.toString();
-      if (/auth|401|reject|forbidden|denied/i.test(line)) {
-        this.markAuthFailed(line);
-      }
+      if (/auth|401|reject|forbidden|denied/i.test(line)) this.markAuthFailed(line);
     });
     this.srtProc.on('exit', (code) => {
       if (this.stopping || this.authFailed) return;
@@ -117,44 +158,103 @@ export class ChannelRunner {
       this.scheduleReconnect(2000);
     });
 
-    // UDP가 열릴 시간을 짧게 줌
     setTimeout(() => {
       if (this.stopping || this.authFailed) return;
-      inputArgs = ['-fflags', 'nobuffer', '-flags', 'low_delay', '-i', `udp://127.0.0.1:${this.udpPort}`];
-      this.spawnFfmpeg(ffmpeg, inputArgs);
+      this.spawnFfmpegToNdi(ffmpeg, [
+        '-fflags',
+        'nobuffer',
+        '-flags',
+        'low_delay',
+        '-i',
+        `udp://127.0.0.1:${this.udpPort}`,
+      ]);
     }, 400);
   }
 
   private ffmpegSupportsSrt(ffmpeg: string): boolean {
     try {
-      const { spawnSync } = require('child_process') as typeof import('child_process');
-      const r = spawnSync(ffmpeg, ['-hide_banner', '-protocols'], { encoding: 'utf8', timeout: 5000 });
-      const out = `${r.stdout || ''}\n${r.stderr || ''}`;
-      return /\bsrt\b/i.test(out);
+      const r = spawnSync(ffmpeg, ['-hide_banner', '-protocols'], {
+        encoding: 'utf8',
+        timeout: 5000,
+      });
+      return /\bsrt\b/i.test(`${r.stdout || ''}\n${r.stderr || ''}`);
     } catch {
       return false;
     }
   }
 
-  private spawnFfmpeg(ffmpeg: string, inputArgs: string[]): void {
-    // NDI muxer 있으면 사용, 없으면 null로 수신·통계만
-    const hasNdi = this.ffmpegHasNdi(ffmpeg);
-    const outputArgs = hasNdi
-      ? ['-c', 'copy', '-f', 'libndi_newtek', '-y', this.ndiName]
-      : ['-an', '-f', 'null', '-'];
+  /** ffmpeg → stdout BGRA raw → NdiBgraSender */
+  private spawnFfmpegToNdi(ffmpeg: string, inputArgs: string[]): void {
+    if (!this.ndi) return;
+    const frameBytes = this.ndi.frameBytes;
+    const vf = `fps=${NDI_FPS},scale=${NDI_W}:${NDI_H}:force_original_aspect_ratio=decrease,pad=${NDI_W}:${NDI_H}:(ow-iw)/2:(oh-ih)/2:black,format=bgra`;
 
     const args = [
       '-hide_banner',
       '-loglevel',
-      'info',
+      'warning',
       ...inputArgs,
-      ...outputArgs,
+      '-an',
+      '-vf',
+      vf,
+      '-f',
+      'rawvideo',
+      '-pix_fmt',
+      'bgra',
+      'pipe:1',
     ];
 
-    this.ffProc = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    this.ffProc = spawn(ffmpeg, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env },
+    });
     this.onEvent({ type: 'led', led: 'reconnecting' });
 
     let sawStream = false;
+    let frames = 0;
+    let lastStat = Date.now();
+
+    this.ffProc.stdout?.on('data', (chunk: Buffer) => {
+      if (!this.ndi || this.stopping) return;
+      this.frameBuf = Buffer.concat([this.frameBuf, chunk]);
+      while (this.frameBuf.length >= frameBytes) {
+        const frame = this.frameBuf.subarray(0, frameBytes);
+        this.frameBuf = this.frameBuf.subarray(frameBytes);
+        try {
+          // NDI sync send 후에도 안전하게 독립 버퍼로 복사
+          this.ndi.sendFrame(Buffer.from(frame));
+          frames += 1;
+          if (!sawStream) {
+            sawStream = true;
+            this.onEvent({ type: 'led', led: 'streaming' });
+            this.stats = {
+              resolution: `${NDI_W}x${NDI_H}`,
+              fps: NDI_FPS,
+              bitrateKbps: 0,
+            };
+            this.onEvent({ type: 'stats', stats: this.stats });
+            this.onEvent({
+              type: 'log',
+              line: `[${this.id}] NDI 프레임 송출 중 — OBS에서 "${this.ndiName}" 검색`,
+            });
+          }
+          const now = Date.now();
+          if (now - lastStat >= 2000) {
+            const fps = Math.round((frames * 1000) / (now - lastStat));
+            frames = 0;
+            lastStat = now;
+            this.stats = { ...this.stats, fps };
+            this.onEvent({ type: 'stats', stats: this.stats });
+          }
+        } catch (e) {
+          this.onEvent({
+            type: 'log',
+            line: `[${this.id}] NDI send 오류: ${e instanceof Error ? e.message : String(e)}`,
+          });
+        }
+      }
+    });
+
     this.ffProc.stderr?.on('data', (buf: Buffer) => {
       const text = buf.toString();
       for (const line of text.split(/\r?\n/)) {
@@ -163,26 +263,8 @@ export class ChannelRunner {
           this.markAuthFailed(line);
           return;
         }
-        const stats = parseFfmpegStats(line);
-        if (stats) {
-          this.stats = { ...this.stats, ...stats };
-          this.onEvent({ type: 'stats', stats: this.stats });
-          const fps = stats.fps ?? 0;
-          const br = stats.bitrateKbps ?? 0;
-          if (!sawStream && (fps > 0 || br > 0 || (stats.resolution && stats.resolution !== '—'))) {
-            sawStream = true;
-            this.onEvent({ type: 'led', led: 'streaming' });
-          }
-        }
-        // 입력 열림
-        if (/Video:|Stream #0/.test(line) && !sawStream) {
-          sawStream = true;
-          this.onEvent({ type: 'led', led: 'streaming' });
-          const res = /,\s*(\d{2,5}x\d{2,5})/.exec(line);
-          if (res) {
-            this.stats = { ...this.stats, resolution: res[1] };
-            this.onEvent({ type: 'stats', stats: this.stats });
-          }
+        if (/error|failed|invalid/i.test(line)) {
+          this.onEvent({ type: 'log', line: `[${this.id}] ffmpeg: ${line.slice(0, 200)}` });
         }
       }
     });
@@ -195,31 +277,10 @@ export class ChannelRunner {
     });
   }
 
-  private ffmpegHasNdi(ffmpeg: string): boolean {
-    try {
-      const { spawnSync } = require('child_process') as typeof import('child_process');
-      const r = spawnSync(ffmpeg, ['-hide_banner', '-muxers'], { encoding: 'utf8', timeout: 5000 });
-      return /libndi/i.test(`${r.stdout || ''}\n${r.stderr || ''}`);
-    } catch {
-      return false;
-    }
-  }
-
   private markAuthFailed(line: string): void {
     this.authFailed = true;
     this.killChildren();
     this.onEvent({ type: 'auth_failed', message: line.slice(0, 200) });
     this.onEvent({ type: 'led', led: 'auth_failed' });
   }
-}
-
-function parseFfmpegStats(line: string): Partial<ChannelStats> | null {
-  // frame= 123 fps=30.0 ... bitrate=2500.5kbits/s
-  if (!/fps=/.test(line) && !/bitrate=/.test(line)) return null;
-  const out: Partial<ChannelStats> = {};
-  const fps = /fps=\s*([\d.]+)/.exec(line);
-  if (fps) out.fps = Math.round(parseFloat(fps[1]) * 10) / 10;
-  const br = /bitrate=\s*([\d.]+)kbits\/s/.exec(line);
-  if (br) out.bitrateKbps = Math.round(parseFloat(br[1]));
-  return out;
 }

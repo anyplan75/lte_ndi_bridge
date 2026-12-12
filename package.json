@@ -16,12 +16,14 @@
     "pack:mac-dmg": "npm run build && electron-builder --mac dmg --x64 --arm64",
     "pack:mas": "npm run build && electron-builder --mac mas",
     "pack:win": "npm run build && electron-builder --win portable --x64 && node scripts/copy-exe-win.js",
+    "pack:win-dir": "npm run build && electron-builder --win dir --x64 && node scripts/copy-exe-win-dir.js",
     "vendor:install": "bash scripts/install-vendor.sh",
     "postinstall": "electron-builder install-app-deps || true"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",
     "electron-store": "^8.2.0",
+    "koffi": "^3.5.0",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
@@ -46,7 +48,13 @@
     "files": [
       "out/**/*",
       "relay/mediamtx.direct.yml",
-      "package.json"
+      "package.json",
+      "node_modules/koffi/**",
+      "node_modules/@koromix/**"
+    ],
+    "asarUnpack": [
+      "**/node_modules/koffi/**",
+      "**/node_modules/@koromix/**"
     ],
     "extraResources": [
       {
@@ -97,6 +105,7 @@
       "artifactName": "LTE-NDI-Bridge-${version}-mac-${arch}.dmg"
     },
     "win": {
+      "signAndEditExecutable": false,
       "target": [
         {
           "target": "portable",
@@ -118,10 +127,11 @@
     "portable": {
       "artifactName": "LTE-NDI-Bridge-${version}-portable.exe"
     },
-    "buildVersion": "6"
+    "buildVersion": "7"
   },
   "allowScripts": {
     "electron@33.4.11": true,
-    "esbuild@0.25.12": true
+    "esbuild@0.25.12": true,
+    "koffi@3.5.0": true
   }
 }
