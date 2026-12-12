@@ -52,3 +52,9 @@ npm run pack:mac && npm run pack:win
 ```
 
 공증(`.dmg` + notarytool)은 **Developer ID Application** 인증서가 생긴 뒤에 `pack:mac-dmg`으로 진행합니다.
+
+## Windows portable (Direct MediaMTX)
+
+1. Mac에서 `bash`로 win32 MediaMTX를 받은 뒤 `npm run pack:win` (electron-builder `win.extraResources` → `vendor/win32`).
+2. 산출물: `EXE/윈도우/LTE-NDI-Bridge-윈도우-0.1.0-portable.exe` (빌드5+는 mediamtx 포함).
+3. Windows PC에서 새 EXE 실행. Cam Sender QR 호스트는 **그 Windows LAN IP**.

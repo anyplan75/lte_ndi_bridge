@@ -20,15 +20,37 @@ export function vendorDir(): string {
 export function resolveBinary(name: string): string | null {
   const candidates: string[] = [];
   const v = vendorDir();
-  if (process.platform === 'win32') {
-    candidates.push(path.join(v, 'bin', `${name}.exe`));
-  } else {
-    candidates.push(path.join(v, 'bin', name));
+  const exe = process.platform === 'win32' ? `${name}.exe` : name;
+  candidates.push(path.join(v, 'bin', exe));
+  // 패키지 옆·개발 트리·사용자 설치 폴더 (윈도우 portable이 vendor 없이 빌드된 경우 대비)
+  try {
+    const exeDir = path.dirname(app.getPath('exe'));
+    candidates.push(path.join(exeDir, 'vendor', 'bin', exe));
+    candidates.push(path.join(exeDir, 'resources', 'vendor', 'bin', exe));
+    candidates.push(path.join(exeDir, exe));
+  } catch {
+    /* app not ready */
   }
-  // 개발 중 시스템 경로 보조
-  if (process.platform === 'darwin') {
+  if (process.platform === 'win32') {
+    const local = process.env.LOCALAPPDATA;
+    if (local) {
+      candidates.push(path.join(local, 'LTE-NDI-Bridge', 'vendor', 'bin', exe));
+    }
+    const home = process.env.USERPROFILE;
+    if (home) {
+      candidates.push(
+        path.join(home, 'Dev', 'NDI_Bridge', 'lte_ndi_bridge', 'vendor', 'win32', 'bin', exe),
+      );
+    }
+  } else if (process.platform === 'darwin') {
     candidates.push(`/opt/homebrew/bin/${name}`);
     candidates.push(`/usr/local/bin/${name}`);
+    const home = process.env.HOME;
+    if (home) {
+      candidates.push(
+        path.join(home, 'Dev', 'NDI_Bridge', 'lte_ndi_bridge', 'vendor', 'darwin', 'bin', name),
+      );
+    }
   }
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
