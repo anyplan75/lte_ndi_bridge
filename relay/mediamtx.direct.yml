@@ -28,8 +28,7 @@ moq: false
 pathDefaults:
   source: publisher
   overridePublisher: true
+# 유니버설: LiveU/VidiU/YoloBox/Custom 등 임의 path 게시 허용
 paths:
-  liveu:
-    source: publisher
-  vidiu:
+  all_others:
     source: publisher

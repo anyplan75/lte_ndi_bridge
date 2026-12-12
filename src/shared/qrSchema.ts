@@ -1,14 +1,16 @@
 /**
- * LTE-Cam-Sender ↔ LTE-NDI-Bridge 공유 QR JSON 스키마 (v1)
- * 센더 저장소의 lib/qr/connect_payload.dart 와 동일 필드.
+ * LTE-Cam-Sender ↔ LTE-NDI-Bridge 공유 QR JSON 스키마 (v1 + 선택 필드)
+ * deviceType / deviceLabel / ndiName 은 v1 호환 확장(구 센더는 무시).
  */
+import type { BridgeConnection, DeviceTypeId, StreamProtocol } from './devicePresets';
+import { getPreset } from './devicePresets';
 import type { AppSettings, LatencyMs, NetworkHints } from './types';
 import { pickDirectHost, resolveRelayHost, srtStreamId } from './urls';
 
 export const QR_SCHEMA_VERSION = 1 as const;
 export const QR_APP_ID = 'lte-cam-sender' as const;
 
-export type QrProtocol = 'srt' | 'rtmp';
+export type QrProtocol = StreamProtocol;
 export type QrMode = 'direct' | 'relay';
 
 export interface LteConnectQrV1 {
@@ -16,25 +18,25 @@ export interface LteConnectQrV1 {
   app: typeof QR_APP_ID;
   mode: QrMode;
   protocol: QrProtocol;
-  /** 센더가 접속할 호스트 (선택된 LAN/Tailscale/DDNS) */
   host: string;
   port: number;
-  /** SRT streamid 전체 (예: publish:liveu 또는 publish:live/demo/mobile:user:pass) */
   streamid?: string;
-  /** RTMP 경로 (예: vidiu 또는 live/demo/vidiu) */
   path?: string;
-  /** 편의용 완성 URL (있으면 센더가 우선 사용) */
   srtUrl?: string;
   rtmpUrl?: string;
   latencyMs: LatencyMs;
   recommendedBitrateKbps: number;
-  /** Direct 시 선택 가능한 주소 목록 */
   hosts?: {
     lan?: string | null;
     tailscale?: string | null;
     custom?: string | null;
   };
   note?: string;
+  /** 유니버설 기기 확장 */
+  deviceType?: DeviceTypeId;
+  deviceLabel?: string;
+  ndiName?: string;
+  connectionId?: string;
 }
 
 export type QrHostChoice = 'lan' | 'tailscale' | 'custom';
@@ -50,37 +52,71 @@ export function parseConnectQr(raw: string): LteConnectQrV1 | null {
   }
 }
 
-export function buildDirectConnectQr(opts: {
-  settings: AppSettings;
-  network: NetworkHints;
-  hostChoice: QrHostChoice;
-  customHost?: string;
-  protocol: QrProtocol;
-  recommendedBitrateKbps?: number;
-}): LteConnectQrV1 {
-  const { settings, network, hostChoice, protocol } = opts;
+function resolveQrHost(
+  settings: AppSettings,
+  network: NetworkHints,
+  hostChoice: QrHostChoice,
+  customHost?: string,
+): string {
   let host = pickDirectHost(network, settings.directAdvertise);
   if (hostChoice === 'lan' && network.lanIp) host = network.lanIp;
   if (hostChoice === 'tailscale' && network.tailscaleIp) host = network.tailscaleIp;
-  if (hostChoice === 'custom' && opts.customHost?.trim()) host = opts.customHost.trim();
+  if (hostChoice === 'custom' && customHost?.trim()) host = customHost.trim();
+  return host;
+}
 
+export function buildConnectQrForConnection(opts: {
+  settings: AppSettings;
+  network: NetworkHints;
+  connection: BridgeConnection;
+  hostChoice?: QrHostChoice;
+  customHost?: string;
+  recommendedBitrateKbps?: number;
+}): LteConnectQrV1 {
+  const { settings, network, connection: conn } = opts;
+  const preset = getPreset(conn.deviceType);
+  const bitrate = opts.recommendedBitrateKbps ?? preset.recommendedBitrateKbps;
   const latencyMs = settings.latencyMs;
-  const bitrate = opts.recommendedBitrateKbps ?? 4000;
 
-  if (protocol === 'srt') {
-    const streamid = srtStreamId('publish', 'liveu');
-    // mode=caller: iOS HaishinKit / 대부분 SRT 센더 호출 모드
-    const srtUrl = `srt://${host}:8890?streamid=${streamid}&latency=${latencyMs}&mode=caller`;
+  if (settings.mode === 'direct') {
+    const host = resolveQrHost(settings, network, opts.hostChoice || 'lan', opts.customHost);
+    if (conn.protocol === 'srt') {
+      const streamid = srtStreamId('publish', conn.path);
+      const srtUrl = `srt://${host}:8890?streamid=${streamid}&latency=${latencyMs}&mode=caller`;
+      return {
+        v: 1,
+        app: QR_APP_ID,
+        mode: 'direct',
+        protocol: 'srt',
+        host,
+        port: 8890,
+        streamid,
+        path: conn.path,
+        srtUrl,
+        latencyMs,
+        recommendedBitrateKbps: bitrate,
+        hosts: {
+          lan: network.lanIp,
+          tailscale: network.tailscaleIp,
+          custom: opts.customHost?.trim() || null,
+        },
+        deviceType: conn.deviceType,
+        deviceLabel: conn.label,
+        ndiName: conn.ndiName,
+        connectionId: conn.id,
+        note: `${conn.label} · SRT Direct. 같은 Wi‑Fi 또는 Tailscale. UDP 8890.`,
+      };
+    }
+    const rtmpUrl = `rtmp://${host}:1935/${conn.path}`;
     return {
       v: 1,
       app: QR_APP_ID,
       mode: 'direct',
-      protocol: 'srt',
+      protocol: 'rtmp',
       host,
-      port: 8890,
-      streamid,
-      path: 'liveu',
-      srtUrl,
+      port: 1935,
+      path: conn.path,
+      rtmpUrl,
       latencyMs,
       recommendedBitrateKbps: bitrate,
       hosts: {
@@ -88,49 +124,21 @@ export function buildDirectConnectQr(opts: {
         tailscale: network.tailscaleIp,
         custom: opts.customHost?.trim() || null,
       },
-      note:
-        '같은 Wi‑Fi(브리지 LAN) 또는 Tailscale. QR 호스트가 172.31.x(Hyper-V)면 브리지를 재시작하거나 Tailscale/직접 입력으로 192.168.x를 고르세요. UDP 8890.',
+      deviceType: conn.deviceType,
+      deviceLabel: conn.label,
+      ndiName: conn.ndiName,
+      connectionId: conn.id,
+      note: `${conn.label} · RTMP Direct. 같은 망/Tailscale. TCP 1935.`,
     };
   }
 
-  const path = 'vidiu';
-  const rtmpUrl = `rtmp://${host}:1935/${path}`;
-  return {
-    v: 1,
-    app: QR_APP_ID,
-    mode: 'direct',
-    protocol: 'rtmp',
-    host,
-    port: 1935,
-    path,
-    rtmpUrl,
-    latencyMs,
-    recommendedBitrateKbps: bitrate,
-    hosts: {
-      lan: network.lanIp,
-      tailscale: network.tailscaleIp,
-      custom: opts.customHost?.trim() || null,
-    },
-    note: '같은 망 또는 Tailscale이 필요합니다. 공유기 포트포워딩(TCP 1935)이 필요할 수 있습니다.',
-  };
-}
-
-export function buildRelayConnectQr(opts: {
-  settings: AppSettings;
-  protocol: QrProtocol;
-  channel: 'liveu' | 'vidiu' | 'mobile';
-  recommendedBitrateKbps?: number;
-}): LteConnectQrV1 {
-  const { settings, protocol, channel } = opts;
+  // Relay
   const { host, srtPort, rtmpPort } = resolveRelayHost(settings);
   const tenant = settings.tenantId.trim() || 'TENANT';
   const token = settings.token || 'TOKEN';
-  const latencyMs = settings.latencyMs;
-  const bitrate = opts.recommendedBitrateKbps ?? 3500;
-  const pathName =
-    channel === 'mobile' ? `live/${tenant}/mobile` : `live/${tenant}/${channel}`;
+  const pathName = `live/${tenant}/${conn.path}`;
 
-  if (protocol === 'srt') {
+  if (conn.protocol === 'srt') {
     const streamid = srtStreamId('publish', pathName, tenant, token);
     const srtUrl = `srt://${host}:${srtPort}?streamid=${encodeURIComponent(streamid)}&latency=${latencyMs}`;
     return {
@@ -145,7 +153,11 @@ export function buildRelayConnectQr(opts: {
       srtUrl,
       latencyMs,
       recommendedBitrateKbps: bitrate,
-      note: 'LTE 현장 → Oracle 공개 IP. 테넌트·토큰이 QR에 포함됩니다.',
+      deviceType: conn.deviceType,
+      deviceLabel: conn.label,
+      ndiName: conn.ndiName,
+      connectionId: conn.id,
+      note: `${conn.label} · Relay SRT. 테넌트·토큰이 QR에 포함됩니다.`,
     };
   }
 
@@ -161,8 +173,70 @@ export function buildRelayConnectQr(opts: {
     rtmpUrl,
     latencyMs,
     recommendedBitrateKbps: bitrate,
-    note: 'LTE 현장 → Oracle 공개 IP. 테넌트·토큰이 QR에 포함됩니다.',
+    deviceType: conn.deviceType,
+    deviceLabel: conn.label,
+    ndiName: conn.ndiName,
+    connectionId: conn.id,
+    note: `${conn.label} · Relay RTMP. 테넌트·토큰이 QR에 포함됩니다.`,
   };
+}
+
+/** @deprecated — buildConnectQrForConnection 사용 */
+export function buildDirectConnectQr(opts: {
+  settings: AppSettings;
+  network: NetworkHints;
+  hostChoice: QrHostChoice;
+  customHost?: string;
+  protocol: QrProtocol;
+  recommendedBitrateKbps?: number;
+}): LteConnectQrV1 {
+  const conn =
+    opts.settings.connections.find((c) => c.protocol === opts.protocol && c.enabled) ||
+    opts.settings.connections[0] ||
+    ({
+      id: 'legacy',
+      deviceType: opts.protocol === 'srt' ? 'liveu' : 'vidiu-go',
+      label: opts.protocol === 'srt' ? 'LiveU' : 'VidiU Go',
+      protocol: opts.protocol,
+      path: opts.protocol === 'srt' ? 'liveu' : 'vidiu',
+      ndiName: opts.protocol === 'srt' ? 'LIVEU-IN' : 'VIDIU-IN',
+      enabled: true,
+    } as BridgeConnection);
+  return buildConnectQrForConnection({
+    settings: opts.settings,
+    network: opts.network,
+    connection: { ...conn, protocol: opts.protocol },
+    hostChoice: opts.hostChoice,
+    customHost: opts.customHost,
+    recommendedBitrateKbps: opts.recommendedBitrateKbps,
+  });
+}
+
+/** @deprecated */
+export function buildRelayConnectQr(opts: {
+  settings: AppSettings;
+  protocol: QrProtocol;
+  channel: string;
+  recommendedBitrateKbps?: number;
+}): LteConnectQrV1 {
+  const conn =
+    opts.settings.connections.find((c) => c.protocol === opts.protocol && c.enabled) ||
+    opts.settings.connections[0];
+  if (!conn) {
+    return buildDirectConnectQr({
+      settings: { ...opts.settings, mode: 'relay-default' },
+      network: { lanIp: null, tailscaleIp: null, publicIp: null },
+      hostChoice: 'lan',
+      protocol: opts.protocol,
+      recommendedBitrateKbps: opts.recommendedBitrateKbps,
+    });
+  }
+  return buildConnectQrForConnection({
+    settings: opts.settings,
+    network: { lanIp: null, tailscaleIp: null, publicIp: null },
+    connection: conn,
+    recommendedBitrateKbps: opts.recommendedBitrateKbps,
+  });
 }
 
 export function qrToJson(payload: LteConnectQrV1): string {

@@ -1,4 +1,5 @@
-import type { AppSettings, LatencyMs, NetworkHints, PublishUrls } from './types';
+import type { BridgeConnection } from './devicePresets';
+import type { AppSettings, ConnectionUrls, LatencyMs, NetworkHints, PublishUrls } from './types';
 import { DEFAULT_RELAY } from './types';
 
 export function pickDirectHost(network: NetworkHints, prefer: AppSettings['directAdvertise']): string {
@@ -32,33 +33,72 @@ export function srtStreamId(
   return `${action}:${path}`;
 }
 
-export function buildUrls(settings: AppSettings, network: NetworkHints): PublishUrls {
+function relayPath(settings: AppSettings, conn: BridgeConnection): string {
+  const tenant = settings.tenantId.trim() || 'TENANT';
+  return `live/${tenant}/${conn.path}`;
+}
+
+export function buildConnectionUrls(
+  settings: AppSettings,
+  network: NetworkHints,
+  conn: BridgeConnection,
+): ConnectionUrls {
   const latency = settings.latencyMs;
+
   if (settings.mode === 'direct') {
     const host = pickDirectHost(network, settings.directAdvertise);
+    const publishUrl =
+      conn.protocol === 'srt'
+        ? `srt://${host}:8890?streamid=${srtStreamId('publish', conn.path)}&latency=${latency}&mode=caller`
+        : `rtmp://${host}:1935/${conn.path}`;
     return {
-      advertiseHost: host,
-      liveuSrt: `srt://${host}:8890?streamid=${srtStreamId('publish', 'liveu')}&latency=${latency}&mode=caller`,
-      vidiuRtmp: `rtmp://${host}:1935/vidiu`,
-      readLiveuSrt: `srt://127.0.0.1:8890?streamid=${srtStreamId('read', 'liveu')}&latency=${latency}&mode=caller`,
-      readVidiuSrt: `srt://127.0.0.1:8890?streamid=${srtStreamId('read', 'vidiu')}&latency=${latency}&mode=caller`,
+      connectionId: conn.id,
+      label: conn.label,
+      protocol: conn.protocol,
+      publishUrl,
+      // Direct NDI 디코드: 프로토콜과 무관하게 로컬 RTMP 읽기(ffmpeg 단순화)
+      localReadUrl: `rtmp://127.0.0.1:1935/${conn.path}`,
+      readSrtUrl: `srt://127.0.0.1:8890?streamid=${srtStreamId('read', conn.path)}&latency=${latency}&mode=caller`,
     };
   }
 
   const { host, srtPort, rtmpPort } = resolveRelayHost(settings);
   const tenant = settings.tenantId.trim() || 'TENANT';
-  const token = settings.token;
-  const liveuPath = `live/${tenant}/liveu`;
-  const vidiuPath = `live/${tenant}/vidiu`;
-  const user = tenant;
-  const pass = token || 'TOKEN';
+  const pass = settings.token || 'TOKEN';
+  const pathName = relayPath(settings, conn);
+  const publishUrl =
+    conn.protocol === 'srt'
+      ? `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('publish', pathName, tenant, pass))}&latency=${latency}`
+      : `rtmp://${host}:${rtmpPort}/${pathName}?user=${encodeURIComponent(tenant)}&pass=${encodeURIComponent(pass)}`;
+  const readSrtUrl = `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('read', pathName, tenant, pass))}&latency=${latency}`;
+
+  return {
+    connectionId: conn.id,
+    label: conn.label,
+    protocol: conn.protocol,
+    publishUrl,
+    localReadUrl: readSrtUrl,
+    readSrtUrl,
+  };
+}
+
+export function buildUrls(settings: AppSettings, network: NetworkHints): PublishUrls {
+  const list = (settings.connections || []).filter((c) => c.enabled !== false);
+  const connections = list.map((c) => buildConnectionUrls(settings, network, c));
+  const firstSrt = connections.find((c) => c.protocol === 'srt') || connections[0];
+  const firstRtmp = connections.find((c) => c.protocol === 'rtmp') || connections[0];
+  const host =
+    settings.mode === 'direct'
+      ? pickDirectHost(network, settings.directAdvertise)
+      : resolveRelayHost(settings).host;
 
   return {
     advertiseHost: host,
-    liveuSrt: `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('publish', liveuPath, user, pass))}&latency=${latency}`,
-    vidiuRtmp: `rtmp://${host}:${rtmpPort}/${vidiuPath}?user=${encodeURIComponent(user)}&pass=${encodeURIComponent(pass)}`,
-    readLiveuSrt: `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('read', liveuPath, user, pass))}&latency=${latency}`,
-    readVidiuSrt: `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('read', vidiuPath, user, pass))}&latency=${latency}`,
+    connections,
+    liveuSrt: firstSrt?.publishUrl || '',
+    vidiuRtmp: firstRtmp?.publishUrl || '',
+    readLiveuSrt: firstSrt?.readSrtUrl || firstSrt?.localReadUrl || '',
+    readVidiuSrt: firstRtmp?.readSrtUrl || firstRtmp?.localReadUrl || '',
   };
 }
 

@@ -1,6 +1,6 @@
 # LTE-NDI Bridge — 에이전트 안내
 
-LiveU(SRT)·VidiU(RTMP) 신호를 Oracle/로컬 MediaMTX 릴레이를 거쳐 NDI로 바꾸는 Electron 앱입니다.
+LiveU·VidiU·YoloBox·Custom 등 인코더 신호를 Oracle/로컬 MediaMTX 릴레이를 거쳐 연결별 NDI로 바꾸는 Electron 앱입니다.
 
 ## 먼저 읽을 것
 

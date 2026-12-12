@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, ipcMain } from 'electron';
 import path from 'path';
+import type { BridgeConnection, DeviceTypeId } from '../shared/devicePresets';
 import { BridgeController } from './bridge';
 import { isDev } from './paths';
 import type { AppSettings, BridgeSnapshot } from '../shared/types';
@@ -41,6 +42,17 @@ app.whenReady().then(async () => {
   ipcMain.handle('bridge:update', (_e, partial: Partial<AppSettings>) => bridge.updateSettings(partial));
   ipcMain.handle('bridge:start', () => bridge.start());
   ipcMain.handle('bridge:stop', () => bridge.stop());
+  ipcMain.handle(
+    'bridge:addConnection',
+    (_e, deviceType: DeviceTypeId, overrides?: Partial<BridgeConnection>) =>
+      bridge.addConnection(deviceType, overrides),
+  );
+  ipcMain.handle(
+    'bridge:updateConnection',
+    (_e, id: string, patch: Partial<BridgeConnection>) => bridge.updateConnection(id, patch),
+  );
+  ipcMain.handle('bridge:removeConnection', (_e, id: string) => bridge.removeConnection(id));
+  ipcMain.handle('bridge:selectConnection', (_e, id: string) => bridge.selectConnection(id));
   ipcMain.handle('bridge:copy', (_e, text: string) => {
     clipboard.writeText(text);
   });

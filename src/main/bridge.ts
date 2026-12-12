@@ -1,12 +1,17 @@
 import {
+  connectionFromPreset,
+  migrateConnections,
+  type BridgeConnection,
+  type DeviceTypeId,
+} from '../shared/devicePresets';
+import {
   AppSettings,
   BridgeSnapshot,
-  ChannelId,
   ChannelState,
   DEFAULT_SETTINGS,
   DEFAULT_RELAY,
 } from '../shared/types';
-import { buildUrls } from '../shared/urls';
+import { buildConnectionUrls, buildUrls } from '../shared/urls';
 import { ChannelRunner } from './channelRunner';
 import { LocalRelay } from './localRelay';
 import { detectNetwork } from './network';
@@ -14,28 +19,31 @@ import { detectNetwork } from './network';
 // electron-store CJS
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const ElectronStore = require('electron-store') as new (opts?: object) => {
-  store: AppSettings;
+  store: Record<string, unknown>;
   set: (key: string, value: unknown) => void;
+  get: (key: string) => unknown;
 };
 
 type Emit = (snap: BridgeSnapshot) => void;
 
-function emptyChannel(id: ChannelId): ChannelState {
+function emptyChannel(conn: BridgeConnection): ChannelState {
   return {
-    id,
+    id: conn.id,
     led: 'idle',
     stats: { resolution: '—', fps: 0, bitrateKbps: 0 },
+    label: conn.label,
+    deviceType: conn.deviceType,
+    protocol: conn.protocol,
+    path: conn.path,
+    ndiName: conn.ndiName,
   };
 }
 
 export class BridgeController {
   private store: InstanceType<typeof ElectronStore>;
   private settings: AppSettings;
-  private channels: Record<ChannelId, ChannelState> = {
-    liveu: emptyChannel('liveu'),
-    vidiu: emptyChannel('vidiu'),
-  };
-  private runners: Partial<Record<ChannelId, ChannelRunner>> = {};
+  private channels: Record<string, ChannelState> = {};
+  private runners: Record<string, ChannelRunner> = {};
   private localRelay = new LocalRelay();
   private network: import('../shared/types').NetworkHints = {
     lanIp: null,
@@ -44,6 +52,9 @@ export class BridgeController {
   };
   private authBanner: string | null = null;
   private emit: Emit;
+  /** 연결별 UDP 중계 포트 (SRT→UDP 폴백용) */
+  private udpPorts = new Map<string, number>();
+  private nextUdp = 5611;
 
   constructor(emit: Emit) {
     this.emit = emit;
@@ -51,12 +62,31 @@ export class BridgeController {
       name: 'lte-ndi-bridge-settings',
       defaults: DEFAULT_SETTINGS,
     });
-    this.settings = { ...DEFAULT_SETTINGS, ...this.store.store };
-    this.settings.running = false;
+    const raw = { ...DEFAULT_SETTINGS, ...this.store.store } as AppSettings & {
+      ndiLiveu?: string;
+      ndiVidiu?: string;
+    };
+    const connections = migrateConnections(raw.connections, {
+      ndiLiveu: raw.ndiLiveu,
+      ndiVidiu: raw.ndiVidiu,
+    });
+    this.settings = {
+      ...DEFAULT_SETTINGS,
+      ...raw,
+      connections,
+      selectedConnectionId: raw.selectedConnectionId || connections[0]?.id,
+      running: false,
+    };
+    delete (this.settings as { ndiLiveu?: string }).ndiLiveu;
+    delete (this.settings as { ndiVidiu?: string }).ndiVidiu;
+    for (const c of this.settings.connections) {
+      this.channels[c.id] = emptyChannel(c);
+    }
   }
 
   async init(): Promise<void> {
     this.network = await detectNetwork(DEFAULT_RELAY.host);
+    this.persistSettings();
     this.push();
   }
 
@@ -77,22 +107,128 @@ export class BridgeController {
 
   updateSettings(partial: Partial<AppSettings>): BridgeSnapshot {
     const wasRunning = this.settings.running;
+    if (partial.connections) {
+      partial = {
+        ...partial,
+        connections: migrateConnections(partial.connections),
+      };
+    }
     this.settings = { ...this.settings, ...partial, running: this.settings.running };
-    // 민감·연결 관련 저장
+    this.syncChannelShells();
     this.persistSettings();
     this.push();
-    if (wasRunning && partial.mode) {
-      // 모드 변경 시 재시작
-      void this.stop();
+    if (wasRunning && (partial.mode || partial.connections)) {
+      void this.restartRunners();
     }
     return this.getSnapshot();
   }
 
+  addConnection(deviceType: DeviceTypeId, overrides?: Partial<BridgeConnection>): BridgeSnapshot {
+    const conn = connectionFromPreset(deviceType, overrides);
+    if (overrides?.label) conn.label = overrides.label;
+    if (overrides?.protocol) conn.protocol = overrides.protocol;
+    if (overrides?.path) conn.path = overrides.path;
+    if (overrides?.ndiName) conn.ndiName = overrides.ndiName;
+    this.settings.connections = [...this.settings.connections, conn];
+    this.settings.selectedConnectionId = conn.id;
+    this.channels[conn.id] = emptyChannel(conn);
+    this.persistSettings();
+    if (this.settings.running) this.startRunner(conn);
+    this.push();
+    return this.getSnapshot();
+  }
+
+  updateConnection(id: string, patch: Partial<BridgeConnection>): BridgeSnapshot {
+    const idx = this.settings.connections.findIndex((c) => c.id === id);
+    if (idx < 0) return this.getSnapshot();
+    const next = { ...this.settings.connections[idx]!, ...patch, id };
+    this.settings.connections = this.settings.connections.map((c) => (c.id === id ? next : c));
+    this.channels[id] = {
+      ...emptyChannel(next),
+      led: this.channels[id]?.led || 'idle',
+      stats: this.channels[id]?.stats || emptyChannel(next).stats,
+    };
+    this.persistSettings();
+    if (this.settings.running) {
+      if (next.enabled) this.startRunner(next);
+      else {
+        this.runners[id]?.stop();
+        delete this.runners[id];
+        this.channels[id] = emptyChannel(next);
+      }
+    }
+    this.push();
+    return this.getSnapshot();
+  }
+
+  removeConnection(id: string): BridgeSnapshot {
+    if (this.settings.connections.length <= 1) {
+      this.authBanner = '연결은 최소 1개 필요합니다';
+      this.push();
+      return this.getSnapshot();
+    }
+    this.runners[id]?.stop();
+    delete this.runners[id];
+    delete this.channels[id];
+    this.settings.connections = this.settings.connections.filter((c) => c.id !== id);
+    if (this.settings.selectedConnectionId === id) {
+      this.settings.selectedConnectionId = this.settings.connections[0]?.id;
+    }
+    this.authBanner = null;
+    this.persistSettings();
+    this.push();
+    return this.getSnapshot();
+  }
+
+  selectConnection(id: string): BridgeSnapshot {
+    if (!this.settings.connections.some((c) => c.id === id)) return this.getSnapshot();
+    this.settings.selectedConnectionId = id;
+    this.persistSettings();
+    this.push();
+    return this.getSnapshot();
+  }
+
+  private syncChannelShells(): void {
+    const ids = new Set(this.settings.connections.map((c) => c.id));
+    for (const id of Object.keys(this.channels)) {
+      if (!ids.has(id)) {
+        this.runners[id]?.stop();
+        delete this.runners[id];
+        delete this.channels[id];
+      }
+    }
+    for (const c of this.settings.connections) {
+      if (!this.channels[c.id]) this.channels[c.id] = emptyChannel(c);
+      else {
+        this.channels[c.id] = {
+          ...this.channels[c.id]!,
+          label: c.label,
+          deviceType: c.deviceType,
+          protocol: c.protocol,
+          path: c.path,
+          ndiName: c.ndiName,
+        };
+      }
+    }
+  }
+
   private persistSettings(): void {
-    const { running: _r, ...toSave } = this.settings;
+    const { running: _r, ndiLiveu: _a, ndiVidiu: _b, ...toSave } = this.settings as AppSettings & {
+      ndiLiveu?: string;
+      ndiVidiu?: string;
+    };
     for (const [k, v] of Object.entries(toSave)) {
       this.store.set(k, v);
     }
+  }
+
+  private udpPortFor(id: string): number {
+    let p = this.udpPorts.get(id);
+    if (!p) {
+      p = this.nextUdp++;
+      this.udpPorts.set(id, p);
+    }
+    return p;
   }
 
   async start(): Promise<BridgeSnapshot> {
@@ -108,8 +244,9 @@ export class BridgeController {
       this.localRelay.stop();
       if (!this.settings.tenantId.trim() || !this.settings.token.trim()) {
         this.authBanner = '인증 실패 (구독 토큰 확인 필요)';
-        this.channels.liveu.led = 'auth_failed';
-        this.channels.vidiu.led = 'auth_failed';
+        for (const c of this.settings.connections) {
+          this.channels[c.id] = { ...emptyChannel(c), led: 'auth_failed' };
+        }
         this.push();
         return this.getSnapshot();
       }
@@ -118,19 +255,30 @@ export class BridgeController {
     this.network = await detectNetwork(DEFAULT_RELAY.host);
     this.settings.running = true;
     this.persistSettings();
-
-    this.startRunner('liveu', 5611);
-    this.startRunner('vidiu', 5612);
+    await this.restartRunners();
     this.push();
     return this.getSnapshot();
   }
 
-  stop(): BridgeSnapshot {
-    this.settings.running = false;
-    for (const id of Object.keys(this.runners) as ChannelId[]) {
+  private async restartRunners(): Promise<void> {
+    for (const id of Object.keys(this.runners)) {
       this.runners[id]?.stop();
       delete this.runners[id];
-      this.channels[id] = emptyChannel(id);
+    }
+    for (const c of this.settings.connections) {
+      if (c.enabled) this.startRunner(c);
+      else this.channels[c.id] = emptyChannel(c);
+    }
+  }
+
+  stop(): BridgeSnapshot {
+    this.settings.running = false;
+    for (const id of Object.keys(this.runners)) {
+      this.runners[id]?.stop();
+      delete this.runners[id];
+    }
+    for (const c of this.settings.connections) {
+      this.channels[c.id] = emptyChannel(c);
     }
     this.localRelay.stop();
     this.authBanner = null;
@@ -138,41 +286,38 @@ export class BridgeController {
     return this.getSnapshot();
   }
 
-  private startRunner(id: ChannelId, udpPort: number): void {
-    this.runners[id]?.stop();
-    const ndiName = id === 'liveu' ? this.settings.ndiLiveu : this.settings.ndiVidiu;
+  private startRunner(conn: BridgeConnection): void {
+    this.runners[conn.id]?.stop();
+    const id = conn.id;
     const runner = new ChannelRunner(
       id,
-      ndiName,
+      conn.ndiName,
       () => {
-        // Direct: 로컬 RTMP 읽기(SRT 없는 Windows ffmpeg도 가능). Relay: SRT read.
-        if (this.settings.mode === 'direct') {
-          return id === 'liveu' ? 'rtmp://127.0.0.1:1935/liveu' : 'rtmp://127.0.0.1:1935/vidiu';
-        }
-        const urls = buildUrls(this.settings, this.network);
-        return id === 'liveu' ? urls.readLiveuSrt : urls.readVidiuSrt;
+        const u = buildConnectionUrls(this.settings, this.network, conn);
+        if (this.settings.mode === 'direct') return u.localReadUrl;
+        return u.readSrtUrl || u.localReadUrl;
       },
       () => this.settings.latencyMs,
       (ev) => {
         if (ev.type === 'led') {
-          this.channels[id] = { ...this.channels[id], led: ev.led };
+          this.channels[id] = { ...this.channels[id]!, led: ev.led };
         } else if (ev.type === 'stats') {
-          this.channels[id] = { ...this.channels[id], stats: ev.stats };
+          this.channels[id] = { ...this.channels[id]!, stats: ev.stats };
         } else if (ev.type === 'auth_failed') {
           this.authBanner = '인증 실패 (구독 토큰 확인 필요)';
           this.channels[id] = {
-            ...this.channels[id],
+            ...this.channels[id]!,
             led: 'auth_failed',
             lastError: ev.message,
           };
-          // 인증 실패 시 양쪽 재연결 중단
-          for (const r of Object.values(this.runners)) r?.stop();
+          for (const r of Object.values(this.runners)) r.stop();
         }
         this.push();
       },
-      udpPort,
+      this.udpPortFor(id),
     );
     this.runners[id] = runner;
+    this.channels[id] = emptyChannel(conn);
     runner.start();
   }
 }

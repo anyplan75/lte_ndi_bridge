@@ -1,19 +1,13 @@
 import './styles.css';
 import QRCode from 'qrcode';
-import type {
-  AppSettings,
-  BridgeMode,
-  BridgeSnapshot,
-  ChannelId,
-  LatencyMs,
-} from '../shared/types';
 import {
-  buildDirectConnectQr,
-  buildRelayConnectQr,
-  qrToJson,
-  type QrHostChoice,
-  type QrProtocol,
-} from '../shared/qrSchema';
+  DEVICE_PRESETS,
+  type BridgeConnection,
+  type DeviceTypeId,
+  type StreamProtocol,
+} from '../shared/devicePresets';
+import type { AppSettings, BridgeMode, BridgeSnapshot, LatencyMs } from '../shared/types';
+import { buildConnectQrForConnection, qrToJson, type QrHostChoice } from '../shared/qrSchema';
 
 declare global {
   interface Window {
@@ -22,6 +16,13 @@ declare global {
       updateSettings: (p: Partial<AppSettings>) => Promise<BridgeSnapshot>;
       start: () => Promise<BridgeSnapshot>;
       stop: () => Promise<BridgeSnapshot>;
+      addConnection: (
+        deviceType: DeviceTypeId,
+        overrides?: Partial<BridgeConnection>,
+      ) => Promise<BridgeSnapshot>;
+      updateConnection: (id: string, patch: Partial<BridgeConnection>) => Promise<BridgeSnapshot>;
+      removeConnection: (id: string) => Promise<BridgeSnapshot>;
+      selectConnection: (id: string) => Promise<BridgeSnapshot>;
       onUpdate: (cb: (s: BridgeSnapshot) => void) => () => void;
       copyText: (text: string) => Promise<void>;
     };
@@ -35,8 +36,8 @@ let qrDataUrl = '';
 let qrJson = '';
 let qrHostChoice: QrHostChoice = 'lan';
 let qrCustomHost = '';
-let qrProtocol: QrProtocol = 'srt';
-let qrBitrate = 4000;
+let addDeviceType: DeviceTypeId = 'liveu';
+let customDraft = { protocol: 'srt' as StreamProtocol, path: 'custom', ndiName: 'CUSTOM-IN', label: 'Custom' };
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -50,24 +51,30 @@ function modeOf(s: AppSettings): 'direct' | 'relay' {
   return s.mode === 'direct' ? 'direct' : 'relay';
 }
 
+function selectedConn(): BridgeConnection | null {
+  if (!snap) return null;
+  const id = snap.settings.selectedConnectionId;
+  const list = snap.settings.connections;
+  return list.find((c) => c.id === id) || list[0] || null;
+}
+
 async function refreshQr(): Promise<void> {
   if (!snap) return;
-  const payload =
-    snap.settings.mode === 'direct'
-      ? buildDirectConnectQr({
-          settings: snap.settings,
-          network: snap.network,
-          hostChoice: qrHostChoice,
-          customHost: qrCustomHost,
-          protocol: qrProtocol,
-          recommendedBitrateKbps: qrBitrate,
-        })
-      : buildRelayConnectQr({
-          settings: snap.settings,
-          protocol: qrProtocol,
-          channel: qrProtocol === 'srt' ? 'mobile' : 'vidiu',
-          recommendedBitrateKbps: qrBitrate,
-        });
+  const conn = selectedConn();
+  if (!conn) {
+    qrJson = '';
+    qrDataUrl = '';
+    return;
+  }
+  const preset = DEVICE_PRESETS.find((p) => p.id === conn.deviceType);
+  const payload = buildConnectQrForConnection({
+    settings: snap.settings,
+    network: snap.network,
+    connection: conn,
+    hostChoice: qrHostChoice,
+    customHost: qrCustomHost,
+    recommendedBitrateKbps: preset?.recommendedBitrateKbps,
+  });
   qrJson = qrToJson(payload);
   try {
     qrDataUrl = await QRCode.toDataURL(qrJson, {
@@ -88,13 +95,15 @@ function render(): void {
   }
   const { settings: st, channels, network, urls, authBanner, localRelayRunning } = snap;
   const topMode = modeOf(st);
+  const conn = selectedConn();
+  const connUrls = conn ? urls.connections.find((u) => u.connectionId === conn.id) : null;
 
   root.innerHTML = `
   <header class="flex items-end justify-between gap-4 mb-6">
     <div>
       <p class="text-accent text-xs tracking-[0.2em] uppercase mb-1">Broadcast Relay</p>
       <h1 class="text-3xl font-semibold tracking-tight">LTE-NDI Bridge</h1>
-      <p class="text-mute text-sm mt-1">기본: Direct QR 원클릭 · LiveU/VidiU → NDI</p>
+      <p class="text-mute text-sm mt-1">유니버설: LiveU · VidiU · YoloBox · Custom → NDI (연결 수 제한 없음)</p>
     </div>
     <button id="btn-run" class="px-6 py-3 rounded-md text-sm font-semibold border transition
       ${st.running ? 'bg-danger/20 border-danger text-danger' : 'bg-accent/15 border-accent text-accent'}">
@@ -124,7 +133,7 @@ function render(): void {
           : `<p class="text-sm text-mute mb-3">로컬 MediaMTX ${localRelayRunning ? '실행 중' : '대기'} · LAN ${esc(network.lanIp || '—')} · Tailscale ${esc(network.tailscaleIp || '—')}</p>`
       }
 
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
         ${
           topMode === 'relay'
             ? `
@@ -160,18 +169,9 @@ function render(): void {
           </label>
           <label class="block text-xs text-mute">직접 호스트 (DDNS 등)
             <input id="qrCustomHost" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-3 py-2 text-sm" value="${esc(qrCustomHost)}" placeholder="예: studio.example.com" ${qrHostChoice !== 'custom' ? 'disabled' : ''} />
-          </label>
-          <label class="block text-xs text-mute">QR 프로토콜
-            <select id="qrProtocol" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-3 py-2 text-sm">
-              <option value="srt" ${qrProtocol === 'srt' ? 'selected' : ''}>SRT (LiveU/모바일)</option>
-              <option value="rtmp" ${qrProtocol === 'rtmp' ? 'selected' : ''}>RTMP (VidiU)</option>
-            </select>
-          </label>
-          <label class="block text-xs text-mute">권장 비트레이트 (kbps)
-            <input id="qrBitrate" type="number" min="1000" max="10000" step="500" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-3 py-2 text-sm" value="${qrBitrate}" />
           </label>`
         }
-        <label class="block text-xs text-mute">지연 프리셋
+        <label class="block text-xs text-mute md:col-span-2">지연 프리셋
           <div class="mt-1 flex gap-2 seg" id="latency">
             ${([250, 500, 1000] as LatencyMs[])
               .map(
@@ -181,62 +181,143 @@ function render(): void {
               .join('')}
           </div>
         </label>
-        <label class="block text-xs text-mute">NDI LiveU 이름
-          <input id="ndiLiveu" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-3 py-2 text-sm" value="${esc(st.ndiLiveu)}" />
-        </label>
-        <label class="block text-xs text-mute">NDI VidiU 이름
-          <input id="ndiVidiu" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-3 py-2 text-sm" value="${esc(st.ndiVidiu)}" />
-        </label>
+      </div>
+
+      <div class="border-t border-white/10 pt-4">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-medium">연결 (기기)</h2>
+          <span class="text-xs text-mute">${st.connections.length}개 · 채널 수 제한 없음</span>
+        </div>
+        <div class="space-y-2 mb-3">
+          ${st.connections.map((c) => connectionRow(c, channels[c.id], c.id === conn?.id)).join('')}
+        </div>
+        <div class="rounded border border-white/10 p-3 bg-[#0e1118]/60 space-y-2">
+          <p class="text-xs text-mute">연결 추가 — 프리셋 또는 Custom(SRT/RTMP·경로·NDI)</p>
+          <div class="flex flex-wrap gap-2">
+            <select id="addDeviceType" class="bg-[#0e1118] border border-white/10 rounded px-2 py-2 text-sm flex-1 min-w-[140px]">
+              ${DEVICE_PRESETS.map(
+                (p) =>
+                  `<option value="${p.id}" ${addDeviceType === p.id ? 'selected' : ''}>${esc(p.label)}${p.editable ? ' (직접)' : ''}</option>`,
+              ).join('')}
+            </select>
+            <button id="btn-add-conn" class="px-3 py-2 text-sm rounded border border-accent/40 text-accent hover:bg-accent/10">추가</button>
+          </div>
+          <div id="customFields" class="${addDeviceType === 'custom' ? '' : 'hidden'} grid grid-cols-2 gap-2">
+            <label class="block text-xs text-mute">표시 이름
+              <input id="customLabel" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-2 py-1.5 text-sm" value="${esc(customDraft.label)}" />
+            </label>
+            <label class="block text-xs text-mute">프로토콜
+              <select id="customProtocol" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-2 py-1.5 text-sm">
+                <option value="srt" ${customDraft.protocol === 'srt' ? 'selected' : ''}>SRT</option>
+                <option value="rtmp" ${customDraft.protocol === 'rtmp' ? 'selected' : ''}>RTMP</option>
+              </select>
+            </label>
+            <label class="block text-xs text-mute">경로 (path)
+              <input id="customPath" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-2 py-1.5 text-sm font-mono" value="${esc(customDraft.path)}" />
+            </label>
+            <label class="block text-xs text-mute">NDI 이름
+              <input id="customNdi" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-2 py-1.5 text-sm font-mono" value="${esc(customDraft.ndiName)}" />
+            </label>
+          </div>
+        </div>
+        ${
+          conn
+            ? `<div class="mt-3 grid grid-cols-2 gap-2">
+          <label class="block text-xs text-mute">선택 연결 표시 이름
+            <input id="editLabel" data-conn="${esc(conn.id)}" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-2 py-1.5 text-sm" value="${esc(conn.label)}" />
+          </label>
+          <label class="block text-xs text-mute">NDI 이름
+            <input id="editNdi" data-conn="${esc(conn.id)}" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-2 py-1.5 text-sm font-mono" value="${esc(conn.ndiName)}" />
+          </label>
+          ${
+            conn.deviceType === 'custom'
+              ? `<label class="block text-xs text-mute">프로토콜
+              <select id="editProtocol" data-conn="${esc(conn.id)}" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-2 py-1.5 text-sm">
+                <option value="srt" ${conn.protocol === 'srt' ? 'selected' : ''}>SRT</option>
+                <option value="rtmp" ${conn.protocol === 'rtmp' ? 'selected' : ''}>RTMP</option>
+              </select>
+            </label>
+            <label class="block text-xs text-mute">경로
+              <input id="editPath" data-conn="${esc(conn.id)}" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-2 py-1.5 text-sm font-mono" value="${esc(conn.path)}" />
+            </label>`
+              : `<p class="col-span-2 text-xs text-mute">${esc(conn.protocol.toUpperCase())} · path <span class="font-mono">${esc(conn.path)}</span></p>`
+          }
+        </div>`
+            : ''
+        }
       </div>
     </div>
 
     <div class="rounded-lg border border-accent/30 bg-panel/80 p-4 space-y-3">
-      <h2 class="text-sm font-medium text-accent">센더 연결 QR (기본)</h2>
+      <h2 class="text-sm font-medium text-accent">센더 연결 QR</h2>
+      <p class="text-xs text-mute">${conn ? esc(conn.label) : '연결을 선택하세요'}</p>
       <div class="flex justify-center bg-white rounded p-2 min-h-[200px] items-center">
         ${qrDataUrl ? `<img src="${qrDataUrl}" alt="연결 QR" class="w-[240px] h-[240px]" />` : `<span class="text-mute text-xs">QR 생성 중…</span>`}
       </div>
-      <p class="text-xs text-mute leading-relaxed">포트포워딩 또는 같은 망/Tailscale이 필요합니다. 폰 앱에서 이 QR만 스캔하면 됩니다.</p>
+      <p class="text-xs text-mute leading-relaxed">선택한 기기 프리셋(프로토콜·경로)이 QR에 포함됩니다. Cam Sender에서 스캔하면 프로필로 저장됩니다.</p>
       <button id="btn-copy-qr" class="w-full px-3 py-2 rounded border border-white/10 hover:border-accent/40 text-sm">QR JSON 복사</button>
-      <button data-copy="liveu" class="w-full text-left px-3 py-2 rounded border border-white/10 hover:border-accent/40 text-xs font-mono break-all">
-        LiveU SRT<br/><span class="text-mute">${esc(urls.liveuSrt)}</span>
-      </button>
-      <button data-copy="vidiu" class="w-full text-left px-3 py-2 rounded border border-white/10 hover:border-accent/40 text-xs font-mono break-all">
-        VidiU RTMP<br/><span class="text-mute">${esc(urls.vidiuRtmp)}</span>
-      </button>
+      ${
+        connUrls
+          ? `<button id="btn-copy-pub" class="w-full text-left px-3 py-2 rounded border border-white/10 hover:border-accent/40 text-xs font-mono break-all">
+        게시 URL<br/><span class="text-mute">${esc(connUrls.publishUrl)}</span>
+      </button>`
+          : ''
+      }
       ${copyFlash ? `<p class="text-accent text-xs">${esc(copyFlash)}</p>` : ''}
     </div>
   </section>
 
-  <section class="grid grid-cols-1 md:grid-cols-2 gap-4">
-    ${channelCard('liveu', 'LiveU / Mobile', channels.liveu)}
-    ${channelCard('vidiu', 'VidiU', channels.vidiu)}
+  <section class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+    ${st.connections.map((c) => channelCard(c, channels[c.id])).join('')}
   </section>
   `;
 
   bind();
 }
 
-function channelCard(id: ChannelId, title: string, ch: BridgeSnapshot['channels'][ChannelId]): string {
+function connectionRow(
+  c: BridgeConnection,
+  ch: BridgeSnapshot['channels'][string] | undefined,
+  selected: boolean,
+): string {
+  const led = ch?.led || 'idle';
+  return `
+  <div class="flex items-center gap-2 px-2 py-2 rounded border ${selected ? 'border-accent/50 bg-accent/5' : 'border-white/10'}">
+    <button data-select="${esc(c.id)}" class="flex-1 text-left text-sm">
+      <span class="font-medium">${esc(c.label)}</span>
+      <span class="text-mute text-xs ml-2">${esc(c.protocol.toUpperCase())} · ${esc(c.path)} · NDI ${esc(c.ndiName)}</span>
+    </button>
+    <span class="${ledClass(led)}" title="${led}"></span>
+    <button data-remove="${esc(c.id)}" class="text-xs text-mute hover:text-danger px-2" title="삭제">삭제</button>
+  </div>`;
+}
+
+function channelCard(c: BridgeConnection, ch: BridgeSnapshot['channels'][string] | undefined): string {
+  const led = ch?.led || 'idle';
+  const stats = ch?.stats || { resolution: '—', fps: 0, bitrateKbps: 0 };
   const ledLabel =
-    ch.led === 'streaming'
+    led === 'streaming'
       ? '송출 중'
-      : ch.led === 'reconnecting'
+      : led === 'reconnecting'
         ? '재연결'
-        : ch.led === 'auth_failed'
+        : led === 'auth_failed'
           ? '인증 실패'
           : '대기';
   return `
   <div class="rounded-lg border border-white/10 bg-panel/80 p-4">
     <div class="flex items-center justify-between mb-3">
-      <h3 class="font-semibold">${title}</h3>
+      <div>
+        <h3 class="font-semibold">${esc(c.label)}</h3>
+        <p class="text-xs text-mute font-mono">${esc(c.ndiName)} · ${esc(c.protocol)}/${esc(c.path)}</p>
+      </div>
       <div class="flex items-center gap-2 text-xs text-mute">
-        <span class="${ledClass(ch.led)}"></span>${ledLabel}
+        <span class="${ledClass(led)}"></span>${ledLabel}
       </div>
     </div>
     <dl class="grid grid-cols-3 gap-2 text-sm">
-      <div><dt class="text-mute text-xs">해상도</dt><dd class="font-mono">${esc(ch.stats.resolution)}</dd></div>
-      <div><dt class="text-mute text-xs">FPS</dt><dd class="font-mono">${ch.stats.fps || '—'}</dd></div>
-      <div><dt class="text-mute text-xs">비트레이트</dt><dd class="font-mono">${ch.stats.bitrateKbps ? ch.stats.bitrateKbps + ' kbps' : '—'}</dd></div>
+      <div><dt class="text-mute text-xs">해상도</dt><dd class="font-mono">${esc(stats.resolution)}</dd></div>
+      <div><dt class="text-mute text-xs">FPS</dt><dd class="font-mono">${stats.fps || '—'}</dd></div>
+      <div><dt class="text-mute text-xs">비트레이트</dt><dd class="font-mono">${stats.bitrateKbps ? stats.bitrateKbps + ' kbps' : '—'}</dd></div>
     </dl>
   </div>`;
 }
@@ -293,10 +374,6 @@ function bind(): void {
   customSrt?.addEventListener('change', () => void saveField({ customSrtPort: Number(customSrt.value) || 8890 }));
   const customRtmp = document.getElementById('customRtmp') as HTMLInputElement | null;
   customRtmp?.addEventListener('change', () => void saveField({ customRtmpPort: Number(customRtmp.value) || 1935 }));
-  const ndiLiveu = document.getElementById('ndiLiveu') as HTMLInputElement | null;
-  ndiLiveu?.addEventListener('change', () => void saveField({ ndiLiveu: ndiLiveu.value || 'LIVEU-IN' }));
-  const ndiVidiu = document.getElementById('ndiVidiu') as HTMLInputElement | null;
-  ndiVidiu?.addEventListener('change', () => void saveField({ ndiVidiu: ndiVidiu.value || 'VIDIU-IN' }));
 
   const qrHostEl = document.getElementById('qrHostChoice') as HTMLSelectElement | null;
   qrHostEl?.addEventListener('change', async () => {
@@ -310,15 +387,90 @@ function bind(): void {
     await refreshQr();
     render();
   });
-  const qrProtoEl = document.getElementById('qrProtocol') as HTMLSelectElement | null;
-  qrProtoEl?.addEventListener('change', async () => {
-    qrProtocol = qrProtoEl.value as QrProtocol;
+
+  document.querySelectorAll('[data-select]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const id = (el as HTMLElement).dataset.select!;
+      snap = await window.lteBridge.selectConnection(id);
+      await refreshQr();
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-remove]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const id = (el as HTMLElement).dataset.remove!;
+      snap = await window.lteBridge.removeConnection(id);
+      await refreshQr();
+      render();
+    });
+  });
+
+  const addTypeEl = document.getElementById('addDeviceType') as HTMLSelectElement | null;
+  addTypeEl?.addEventListener('change', () => {
+    addDeviceType = addTypeEl.value as DeviceTypeId;
+    render();
+  });
+
+  document.getElementById('btn-add-conn')?.addEventListener('click', async () => {
+    if (addDeviceType === 'custom') {
+      snap = await window.lteBridge.addConnection('custom', {
+        label: customDraft.label || 'Custom',
+        protocol: customDraft.protocol,
+        path: customDraft.path || 'custom',
+        ndiName: customDraft.ndiName || 'CUSTOM-IN',
+      });
+    } else {
+      snap = await window.lteBridge.addConnection(addDeviceType);
+    }
     await refreshQr();
     render();
   });
-  const qrBitEl = document.getElementById('qrBitrate') as HTMLInputElement | null;
-  qrBitEl?.addEventListener('change', async () => {
-    qrBitrate = Math.min(10000, Math.max(1000, Number(qrBitEl.value) || 4000));
+
+  const customLabel = document.getElementById('customLabel') as HTMLInputElement | null;
+  customLabel?.addEventListener('change', () => {
+    customDraft.label = customLabel.value;
+  });
+  const customProtocol = document.getElementById('customProtocol') as HTMLSelectElement | null;
+  customProtocol?.addEventListener('change', () => {
+    customDraft.protocol = customProtocol.value as StreamProtocol;
+  });
+  const customPath = document.getElementById('customPath') as HTMLInputElement | null;
+  customPath?.addEventListener('change', () => {
+    customDraft.path = customPath.value;
+  });
+  const customNdi = document.getElementById('customNdi') as HTMLInputElement | null;
+  customNdi?.addEventListener('change', () => {
+    customDraft.ndiName = customNdi.value;
+  });
+
+  const editLabel = document.getElementById('editLabel') as HTMLInputElement | null;
+  editLabel?.addEventListener('change', async () => {
+    const id = editLabel.dataset.conn!;
+    snap = await window.lteBridge.updateConnection(id, { label: editLabel.value || '연결' });
+    await refreshQr();
+    render();
+  });
+  const editNdi = document.getElementById('editNdi') as HTMLInputElement | null;
+  editNdi?.addEventListener('change', async () => {
+    const id = editNdi.dataset.conn!;
+    snap = await window.lteBridge.updateConnection(id, { ndiName: editNdi.value || 'CUSTOM-IN' });
+    await refreshQr();
+    render();
+  });
+  const editProtocol = document.getElementById('editProtocol') as HTMLSelectElement | null;
+  editProtocol?.addEventListener('change', async () => {
+    const id = editProtocol.dataset.conn!;
+    snap = await window.lteBridge.updateConnection(id, {
+      protocol: editProtocol.value as StreamProtocol,
+    });
+    await refreshQr();
+    render();
+  });
+  const editPath = document.getElementById('editPath') as HTMLInputElement | null;
+  editPath?.addEventListener('change', async () => {
+    const id = editPath.dataset.conn!;
+    snap = await window.lteBridge.updateConnection(id, { path: editPath.value || 'custom' });
     await refreshQr();
     render();
   });
@@ -334,18 +486,17 @@ function bind(): void {
     }, 1500);
   });
 
-  document.querySelectorAll('[data-copy]').forEach((el) => {
-    el.addEventListener('click', async () => {
-      const which = (el as HTMLElement).dataset.copy;
-      const text = which === 'liveu' ? snap!.urls.liveuSrt : snap!.urls.vidiuRtmp;
-      await window.lteBridge.copyText(text);
-      copyFlash = '클립보드에 복사됨';
+  document.getElementById('btn-copy-pub')?.addEventListener('click', async () => {
+    const c = selectedConn();
+    const u = c && snap?.urls.connections.find((x) => x.connectionId === c.id);
+    if (!u) return;
+    await window.lteBridge.copyText(u.publishUrl);
+    copyFlash = '게시 URL 복사됨';
+    render();
+    setTimeout(() => {
+      copyFlash = '';
       render();
-      setTimeout(() => {
-        copyFlash = '';
-        render();
-      }, 1500);
-    });
+    }, 1500);
   });
 }
 

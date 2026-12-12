@@ -1,9 +1,13 @@
+import type { BridgeConnection, DeviceTypeId, StreamProtocol } from './devicePresets';
+import { defaultConnections } from './devicePresets';
+
 /** 브리지 모드 */
 export type BridgeMode = 'direct' | 'relay-default' | 'relay-custom';
 
 export type LatencyMs = 250 | 500 | 1000;
 
-export type ChannelId = 'liveu' | 'vidiu';
+/** @deprecated 고정 2채널 — BridgeConnection.id 사용 */
+export type ChannelId = string;
 
 export type ChannelLed = 'idle' | 'streaming' | 'reconnecting' | 'auth_failed';
 
@@ -14,10 +18,16 @@ export interface ChannelStats {
 }
 
 export interface ChannelState {
-  id: ChannelId;
+  id: string;
   led: ChannelLed;
   stats: ChannelStats;
   lastError?: string;
+  /** UI용 */
+  label?: string;
+  deviceType?: DeviceTypeId;
+  protocol?: StreamProtocol;
+  path?: string;
+  ndiName?: string;
 }
 
 export interface NetworkHints {
@@ -38,24 +48,47 @@ export interface AppSettings {
   customHost: string;
   customSrtPort: number;
   customRtmpPort: number;
-  /** NDI 출력 이름 */
-  ndiLiveu: string;
-  ndiVidiu: string;
+  /**
+   * 유니버설 연결 목록 (제한 없음).
+   * LiveU / LiveU Plus / VidiU Go / YoloBox Pro / Custom …
+   */
+  connections: BridgeConnection[];
+  /** @deprecated connections로 이전. 마이그레이션용으로만 읽음 */
+  ndiLiveu?: string;
+  /** @deprecated */
+  ndiVidiu?: string;
   /** Direct 모드에서 복사 URL에 쓸 주소 우선순위 */
   directAdvertise: 'lan' | 'tailscale' | 'auto';
+  /** QR/UI에서 선택된 연결 id */
+  selectedConnectionId?: string;
+}
+
+/** 연결별 게시·읽기 URL */
+export interface ConnectionUrls {
+  connectionId: string;
+  label: string;
+  protocol: StreamProtocol;
+  publishUrl: string;
+  /** Direct 로컬 디코드용 (RTMP 우선) */
+  localReadUrl: string;
+  /** Relay SRT read (있을 때) */
+  readSrtUrl?: string;
 }
 
 export interface PublishUrls {
+  advertiseHost: string;
+  /** 연결별 URL */
+  connections: ConnectionUrls[];
+  /** 하위 호환: 첫 SRT / 첫 RTMP */
   liveuSrt: string;
   vidiuRtmp: string;
   readLiveuSrt: string;
   readVidiuSrt: string;
-  advertiseHost: string;
 }
 
 export interface BridgeSnapshot {
   settings: AppSettings;
-  channels: Record<ChannelId, ChannelState>;
+  channels: Record<string, ChannelState>;
   network: NetworkHints;
   urls: PublishUrls;
   authBanner: string | null;
@@ -63,7 +96,6 @@ export interface BridgeSnapshot {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  /** 기본은 Direct QR 원클릭 페어링 */
   mode: 'direct',
   latencyMs: 500,
   running: false,
@@ -72,8 +104,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customHost: '',
   customSrtPort: 8890,
   customRtmpPort: 1935,
-  ndiLiveu: 'LIVEU-IN',
-  ndiVidiu: 'VIDIU-IN',
+  connections: defaultConnections(),
   directAdvertise: 'auto',
 };
 
@@ -92,3 +123,5 @@ export const DEFAULT_RELAY = {
   rtmpPort: 1935,
   label: 'Oracle LTE Relay',
 };
+
+export type { BridgeConnection, DeviceTypeId, StreamProtocol };
