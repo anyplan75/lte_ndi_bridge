@@ -113,16 +113,26 @@ while IFS= read -r -d '' f; do
   fi
 done < <(find "$APP" -type f -print0)
 
-echo "== Vendor binaries (no application-identifier — avoids ITMS-90885) =="
+echo "== Vendor binaries (sandbox+inherit, NO application-identifier) =="
+# 90296: sandbox 필수 / 90885: app-id 있으면 전용 프로비저닝 필요 → inherit만 사용
+ENT_VENDOR=$(mktemp /tmp/mas-vendor.XXXXXX)
+cat > "$ENT_VENDOR" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>com.apple.security.app-sandbox</key><true/>
+  <key>com.apple.security.inherit</key><true/>
+</dict></plist>
+EOF
 if [[ -d "$APP/Contents/Resources/vendor" ]]; then
   while IFS= read -r -d '' f; do
     if file "$f" 2>/dev/null | grep -q 'Mach-O'; then
-      # 샌드박스 inherit만 — 별도 프로비저닝이 없는 nested executable
-      codesign --force --sign "$IDENT_APP" --timestamp --options runtime \
+      codesign --force --sign "$IDENT_APP" --entitlements "$ENT_VENDOR" --timestamp --options runtime \
         --identifier "$(basename "$f")" "$f"
     fi
   done < <(find "$APP/Contents/Resources/vendor" -type f -print0)
 fi
+rm -f "$ENT_VENDOR"
 
 echo "== Helper apps: embed profiles + sign =="
 # bash 3.2 호환: case로 프로파일 경로 매핑 (associative array 금지)
