@@ -1,0 +1,35 @@
+# 로컬 Direct 모드 — 인증 없음(현장 LAN/Tailscale 전용)
+logLevel: info
+readTimeout: 20s
+writeTimeout: 20s
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    permissions:
+      - action: publish
+      - action: read
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: api
+api: true
+apiAddress: 127.0.0.1:9997
+rtmp: true
+rtmpAddress: :1935
+srt: true
+srtAddress: :8890
+srtMinLatency: 120ms
+rtsp: false
+hls: false
+webrtc: false
+moq: false
+pathDefaults:
+  source: publisher
+  overridePublisher: true
+paths:
+  liveu:
+    source: publisher
+  vidiu:
+    source: publisher

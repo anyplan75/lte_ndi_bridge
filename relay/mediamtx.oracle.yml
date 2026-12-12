@@ -1,0 +1,53 @@
+# Oracle LTE 릴레이 템플릿 (토큰은 서버/로컬 secrets에만 둠)
+# 실제 배포 시 authInternalUsers.demo_user.pass 를 채워 /opt/lte-relay/mediamtx.yml 로 올립니다.
+logLevel: info
+readTimeout: 20s
+writeTimeout: 20s
+
+authMethod: internal
+authInternalUsers:
+  - user: demo_user
+    pass: "CHANGE_ME_DEMO_TOKEN"
+    permissions:
+      - action: publish
+        path: live/demo_user/liveu
+      - action: publish
+        path: live/demo_user/vidiu
+      - action: read
+        path: live/demo_user/liveu
+      - action: read
+        path: live/demo_user/vidiu
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: api
+      - action: metrics
+      - action: pprof
+
+api: true
+apiAddress: 127.0.0.1:9997
+
+rtmp: true
+rtmpAddress: :1935
+srt: true
+srtAddress: :8890
+srtMinLatency: 120ms
+rtsp: true
+rtspAddress: :8554
+hls: false
+webrtc: false
+moq: false
+metrics: false
+pprof: false
+
+pathDefaults:
+  source: publisher
+  overridePublisher: true
+  maxReaders: 8
+  sourceOnDemand: false
+  sourceOnDemandCloseAfter: 30s
+
+paths:
+  "~^live/(?P<tenant>[a-zA-Z0-9_-]+)/(liveu|vidiu)$":
+    source: publisher

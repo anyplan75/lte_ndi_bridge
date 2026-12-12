@@ -1,0 +1,89 @@
+{
+  "name": "lte-ndi-bridge",
+  "version": "0.1.0",
+  "description": "LTE-NDI Bridge — LiveU/VidiU → NDI (Direct / Relay)",
+  "main": "out/main/index.js",
+  "author": "anyplan75",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "dev": "tsc -p tsconfig.main.json && concurrently -k \"tsc -p tsconfig.main.json -w\" \"vite\" \"wait-on tcp:5173 && electron .\"",
+    "build:main": "tsc -p tsconfig.main.json",
+    "build:renderer": "vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "start": "npm run build && electron .",
+    "pack:mac": "npm run build && electron-builder --mac dir",
+    "pack:win": "npm run build && electron-builder --win portable --x64",
+    "vendor:install": "bash scripts/install-vendor.sh",
+    "postinstall": "electron-builder install-app-deps || true"
+  },
+  "dependencies": {
+    "electron-store": "^8.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.0",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.16",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.anyplan.lte-ndi-bridge",
+    "productName": "LTE-NDI-Bridge",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "out/**/*",
+      "relay/mediamtx.direct.yml",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "relay",
+        "to": "relay",
+        "filter": ["**/*"]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.video",
+      "target": ["dir"],
+      "identity": null,
+      "extraResources": [
+        {
+          "from": "vendor/darwin",
+          "to": "vendor",
+          "filter": ["**/*"]
+        }
+      ]
+    },
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "extraResources": [
+        {
+          "from": "vendor/win32",
+          "to": "vendor",
+          "filter": ["**/*"]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "LTE-NDI-Bridge-${version}-portable.exe"
+    }
+  },
+  "allowScripts": {
+    "electron@33.4.11": true,
+    "esbuild@0.25.12": true
+  }
+}
