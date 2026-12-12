@@ -63,7 +63,8 @@ export interface BridgeSnapshot {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  mode: 'relay-default',
+  /** 기본은 Direct QR 원클릭 페어링 */
+  mode: 'direct',
   latencyMs: 500,
   running: false,
   tenantId: '',
@@ -75,6 +76,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ndiVidiu: 'VIDIU-IN',
   directAdvertise: 'auto',
 };
+
+/** QR에 넣을 추가 설정(electron-store에 병합 가능) */
+export interface QrUiSettings {
+  qrHostChoice: 'lan' | 'tailscale' | 'custom';
+  qrCustomHost: string;
+  qrProtocol: 'srt' | 'rtmp';
+  qrBitrateKbps: number;
+}
 
 /** 기본 구독 릴레이(오라클 공개 IP). 비밀 토큰은 여기 두지 않음. */
 export const DEFAULT_RELAY = {

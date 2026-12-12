@@ -1,4 +1,5 @@
 import './styles.css';
+import QRCode from 'qrcode';
 import type {
   AppSettings,
   BridgeMode,
@@ -6,6 +7,13 @@ import type {
   ChannelId,
   LatencyMs,
 } from '../shared/types';
+import {
+  buildDirectConnectQr,
+  buildRelayConnectQr,
+  qrToJson,
+  type QrHostChoice,
+  type QrProtocol,
+} from '../shared/qrSchema';
 
 declare global {
   interface Window {
@@ -23,6 +31,12 @@ declare global {
 const root = document.getElementById('app')!;
 let snap: BridgeSnapshot | null = null;
 let copyFlash = '';
+let qrDataUrl = '';
+let qrJson = '';
+let qrHostChoice: QrHostChoice = 'lan';
+let qrCustomHost = '';
+let qrProtocol: QrProtocol = 'srt';
+let qrBitrate = 4000;
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -34,6 +48,37 @@ function ledClass(led: string): string {
 
 function modeOf(s: AppSettings): 'direct' | 'relay' {
   return s.mode === 'direct' ? 'direct' : 'relay';
+}
+
+async function refreshQr(): Promise<void> {
+  if (!snap) return;
+  const payload =
+    snap.settings.mode === 'direct'
+      ? buildDirectConnectQr({
+          settings: snap.settings,
+          network: snap.network,
+          hostChoice: qrHostChoice,
+          customHost: qrCustomHost,
+          protocol: qrProtocol,
+          recommendedBitrateKbps: qrBitrate,
+        })
+      : buildRelayConnectQr({
+          settings: snap.settings,
+          protocol: qrProtocol,
+          channel: qrProtocol === 'srt' ? 'mobile' : 'vidiu',
+          recommendedBitrateKbps: qrBitrate,
+        });
+  qrJson = qrToJson(payload);
+  try {
+    qrDataUrl = await QRCode.toDataURL(qrJson, {
+      errorCorrectionLevel: 'M',
+      margin: 1,
+      width: 280,
+      color: { dark: '#0b0d12', light: '#ffffff' },
+    });
+  } catch {
+    qrDataUrl = '';
+  }
 }
 
 function render(): void {
@@ -49,7 +94,7 @@ function render(): void {
     <div>
       <p class="text-accent text-xs tracking-[0.2em] uppercase mb-1">Broadcast Relay</p>
       <h1 class="text-3xl font-semibold tracking-tight">LTE-NDI Bridge</h1>
-      <p class="text-mute text-sm mt-1">LiveU · VidiU → NDI · Direct / Relay</p>
+      <p class="text-mute text-sm mt-1">기본: Direct QR 원클릭 · LiveU/VidiU → NDI</p>
     </div>
     <button id="btn-run" class="px-6 py-3 rounded-md text-sm font-semibold border transition
       ${st.running ? 'bg-danger/20 border-danger text-danger' : 'bg-accent/15 border-accent text-accent'}">
@@ -67,7 +112,7 @@ function render(): void {
     <div class="lg:col-span-2 rounded-lg border border-white/10 bg-panel/80 p-4">
       <div class="flex flex-wrap items-center gap-2 mb-4 seg">
         <span class="text-mute text-xs mr-2">모드</span>
-        <button data-top="direct" class="px-3 py-1.5 text-sm rounded border border-white/10 ${topMode === 'direct' ? 'active' : 'text-mute'}">Direct</button>
+        <button data-top="direct" class="px-3 py-1.5 text-sm rounded border border-white/10 ${topMode === 'direct' ? 'active' : 'text-mute'}">Direct (기본)</button>
         <button data-top="relay" class="px-3 py-1.5 text-sm rounded border border-white/10 ${topMode === 'relay' ? 'active' : 'text-mute'}">Relay</button>
       </div>
       ${
@@ -103,15 +148,27 @@ function render(): void {
                 <input id="customRtmp" type="number" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-3 py-2 text-sm" value="${st.customRtmpPort}" />
               </label>
             </div>`
-              : `<p class="md:col-span-2 text-xs text-mute">기본 서버: ${esc(urls.advertiseHost)} (공개 IP · LTE 현장 송출용)</p>`
+              : `<p class="md:col-span-2 text-xs text-mute">기본 서버: ${esc(urls.advertiseHost)} (공개 IP · LTE 현장)</p>`
           }`
             : `
-          <label class="block text-xs text-mute">Direct 복사 주소
-            <select id="directAdvertise" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-3 py-2 text-sm">
-              <option value="auto" ${st.directAdvertise === 'auto' ? 'selected' : ''}>자동 (LAN 우선)</option>
-              <option value="lan" ${st.directAdvertise === 'lan' ? 'selected' : ''}>LAN IP</option>
-              <option value="tailscale" ${st.directAdvertise === 'tailscale' ? 'selected' : ''}>Tailscale IP</option>
+          <label class="block text-xs text-mute">QR 호스트
+            <select id="qrHostChoice" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-3 py-2 text-sm">
+              <option value="lan" ${qrHostChoice === 'lan' ? 'selected' : ''}>LAN ${esc(network.lanIp || '없음')}</option>
+              <option value="tailscale" ${qrHostChoice === 'tailscale' ? 'selected' : ''}>Tailscale ${esc(network.tailscaleIp || '없음')}</option>
+              <option value="custom" ${qrHostChoice === 'custom' ? 'selected' : ''}>직접 입력 / DDNS</option>
             </select>
+          </label>
+          <label class="block text-xs text-mute">직접 호스트 (DDNS 등)
+            <input id="qrCustomHost" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-3 py-2 text-sm" value="${esc(qrCustomHost)}" placeholder="예: studio.example.com" ${qrHostChoice !== 'custom' ? 'disabled' : ''} />
+          </label>
+          <label class="block text-xs text-mute">QR 프로토콜
+            <select id="qrProtocol" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-3 py-2 text-sm">
+              <option value="srt" ${qrProtocol === 'srt' ? 'selected' : ''}>SRT (LiveU/모바일)</option>
+              <option value="rtmp" ${qrProtocol === 'rtmp' ? 'selected' : ''}>RTMP (VidiU)</option>
+            </select>
+          </label>
+          <label class="block text-xs text-mute">권장 비트레이트 (kbps)
+            <input id="qrBitrate" type="number" min="1000" max="10000" step="500" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-3 py-2 text-sm" value="${qrBitrate}" />
           </label>`
         }
         <label class="block text-xs text-mute">지연 프리셋
@@ -133,8 +190,13 @@ function render(): void {
       </div>
     </div>
 
-    <div class="rounded-lg border border-white/10 bg-panel/80 p-4 space-y-3">
-      <h2 class="text-sm font-medium text-mute">송출 URL 복사</h2>
+    <div class="rounded-lg border border-accent/30 bg-panel/80 p-4 space-y-3">
+      <h2 class="text-sm font-medium text-accent">센더 연결 QR (기본)</h2>
+      <div class="flex justify-center bg-white rounded p-2 min-h-[200px] items-center">
+        ${qrDataUrl ? `<img src="${qrDataUrl}" alt="연결 QR" class="w-[240px] h-[240px]" />` : `<span class="text-mute text-xs">QR 생성 중…</span>`}
+      </div>
+      <p class="text-xs text-mute leading-relaxed">포트포워딩 또는 같은 망/Tailscale이 필요합니다. 폰 앱에서 이 QR만 스캔하면 됩니다.</p>
+      <button id="btn-copy-qr" class="w-full px-3 py-2 rounded border border-white/10 hover:border-accent/40 text-sm">QR JSON 복사</button>
       <button data-copy="liveu" class="w-full text-left px-3 py-2 rounded border border-white/10 hover:border-accent/40 text-xs font-mono break-all">
         LiveU SRT<br/><span class="text-mute">${esc(urls.liveuSrt)}</span>
       </button>
@@ -146,7 +208,7 @@ function render(): void {
   </section>
 
   <section class="grid grid-cols-1 md:grid-cols-2 gap-4">
-    ${channelCard('liveu', 'LiveU', channels.liveu)}
+    ${channelCard('liveu', 'LiveU / Mobile', channels.liveu)}
     ${channelCard('vidiu', 'VidiU', channels.vidiu)}
   </section>
   `;
@@ -183,6 +245,7 @@ function bind(): void {
   if (!snap) return;
   document.getElementById('btn-run')?.addEventListener('click', async () => {
     snap = snap!.settings.running ? await window.lteBridge.stop() : await window.lteBridge.start();
+    await refreshQr();
     render();
   });
 
@@ -191,6 +254,7 @@ function bind(): void {
       const top = (el as HTMLElement).dataset.top as 'direct' | 'relay';
       const mode: BridgeMode = top === 'direct' ? 'direct' : 'relay-default';
       snap = await window.lteBridge.updateSettings({ mode });
+      await refreshQr();
       render();
     });
   });
@@ -199,6 +263,7 @@ function bind(): void {
     el.addEventListener('click', async () => {
       const mode = (el as HTMLElement).dataset.relay as BridgeMode;
       snap = await window.lteBridge.updateSettings({ mode });
+      await refreshQr();
       render();
     });
   });
@@ -207,12 +272,14 @@ function bind(): void {
     el.addEventListener('click', async () => {
       const latencyMs = Number((el as HTMLElement).dataset.lat) as LatencyMs;
       snap = await window.lteBridge.updateSettings({ latencyMs });
+      await refreshQr();
       render();
     });
   });
 
   const saveField = async (partial: Partial<AppSettings>) => {
     snap = await window.lteBridge.updateSettings(partial);
+    await refreshQr();
     render();
   };
 
@@ -230,10 +297,42 @@ function bind(): void {
   ndiLiveu?.addEventListener('change', () => void saveField({ ndiLiveu: ndiLiveu.value || 'LIVEU-IN' }));
   const ndiVidiu = document.getElementById('ndiVidiu') as HTMLInputElement | null;
   ndiVidiu?.addEventListener('change', () => void saveField({ ndiVidiu: ndiVidiu.value || 'VIDIU-IN' }));
-  const directAdvertise = document.getElementById('directAdvertise') as HTMLSelectElement | null;
-  directAdvertise?.addEventListener('change', () =>
-    void saveField({ directAdvertise: directAdvertise.value as AppSettings['directAdvertise'] }),
-  );
+
+  const qrHostEl = document.getElementById('qrHostChoice') as HTMLSelectElement | null;
+  qrHostEl?.addEventListener('change', async () => {
+    qrHostChoice = qrHostEl.value as QrHostChoice;
+    await refreshQr();
+    render();
+  });
+  const qrCustomEl = document.getElementById('qrCustomHost') as HTMLInputElement | null;
+  qrCustomEl?.addEventListener('change', async () => {
+    qrCustomHost = qrCustomEl.value;
+    await refreshQr();
+    render();
+  });
+  const qrProtoEl = document.getElementById('qrProtocol') as HTMLSelectElement | null;
+  qrProtoEl?.addEventListener('change', async () => {
+    qrProtocol = qrProtoEl.value as QrProtocol;
+    await refreshQr();
+    render();
+  });
+  const qrBitEl = document.getElementById('qrBitrate') as HTMLInputElement | null;
+  qrBitEl?.addEventListener('change', async () => {
+    qrBitrate = Math.min(10000, Math.max(1000, Number(qrBitEl.value) || 4000));
+    await refreshQr();
+    render();
+  });
+
+  document.getElementById('btn-copy-qr')?.addEventListener('click', async () => {
+    if (!qrJson) return;
+    await window.lteBridge.copyText(qrJson);
+    copyFlash = 'QR JSON 복사됨';
+    render();
+    setTimeout(() => {
+      copyFlash = '';
+      render();
+    }, 1500);
+  });
 
   document.querySelectorAll('[data-copy]').forEach((el) => {
     el.addEventListener('click', async () => {
@@ -252,9 +351,13 @@ function bind(): void {
 
 async function boot(): Promise<void> {
   snap = await window.lteBridge.getState();
+  if (snap.network.lanIp) qrHostChoice = 'lan';
+  else if (snap.network.tailscaleIp) qrHostChoice = 'tailscale';
+  await refreshQr();
   render();
-  window.lteBridge.onUpdate((s) => {
+  window.lteBridge.onUpdate(async (s) => {
     snap = s;
+    await refreshQr();
     render();
   });
 }
