@@ -1,3 +1,4 @@
+import type { CompanyId } from './deviceCatalog';
 import type { BridgeConnection, DeviceTypeId, StreamProtocol } from './devicePresets';
 import { defaultConnections } from './devicePresets';
 
@@ -61,6 +62,10 @@ export interface AppSettings {
   directAdvertise: 'lan' | 'tailscale' | 'auto';
   /** QR/UI에서 선택된 연결 id */
   selectedConnectionId?: string;
+  /** 연결 추가 UI: 마지막 선택 회사 */
+  lastCompanyId?: CompanyId;
+  /** 연결 추가 UI: 마지막 선택 제품(deviceType) */
+  lastDeviceTypeId?: DeviceTypeId;
 }
 
 /** 연결별 게시·읽기 URL */
@@ -106,6 +111,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customRtmpPort: 1935,
   connections: defaultConnections(),
   directAdvertise: 'auto',
+  lastCompanyId: 'liveu',
+  lastDeviceTypeId: 'liveu',
 };
 
 /** QR에 넣을 추가 설정(electron-store에 병합 가능) */

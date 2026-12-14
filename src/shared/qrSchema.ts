@@ -75,7 +75,10 @@ export function buildConnectQrForConnection(opts: {
 }): LteConnectQrV1 {
   const { settings, network, connection: conn } = opts;
   const preset = getPreset(conn.deviceType);
-  const bitrate = opts.recommendedBitrateKbps ?? preset.recommendedBitrateKbps;
+  const bitrate =
+    opts.recommendedBitrateKbps ??
+    conn.recommendedBitrateKbps ??
+    preset.recommendedBitrateKbps;
   const latencyMs = settings.latencyMs;
 
   if (settings.mode === 'direct') {

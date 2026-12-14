@@ -1,4 +1,5 @@
 import {
+  companyIdForDevice,
   connectionFromPreset,
   migrateConnections,
   type BridgeConnection,
@@ -131,6 +132,8 @@ export class BridgeController {
     if (overrides?.ndiName) conn.ndiName = overrides.ndiName;
     this.settings.connections = [...this.settings.connections, conn];
     this.settings.selectedConnectionId = conn.id;
+    this.settings.lastDeviceTypeId = deviceType;
+    this.settings.lastCompanyId = companyIdForDevice(deviceType);
     this.channels[conn.id] = emptyChannel(conn);
     this.persistSettings();
     if (this.settings.running) this.startRunner(conn);

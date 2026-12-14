@@ -1,18 +1,21 @@
 /**
- * 유니버설 브리지 기기 프리셋.
- * 흔한 모델은 기본 프로토콜·경로·NDI 이름을 주고, Custom으로 어떤 브랜드/모델도 연결 가능.
+ * 유니버설 브리지 기기 프리셋 — 카탈로그(회사→제품)의 얇은 호환 계층.
  */
-export type DeviceTypeId =
-  | 'liveu'
-  | 'liveu-plus'
-  | 'vidiu-go'
-  | 'yolobox-pro'
-  | 'custom';
+import {
+  DEVICE_PRODUCTS,
+  getProduct,
+  type BridgeDefaults,
+  type CompanyId,
+  type DeviceProduct,
+  type DeviceTypeId,
+  type StreamProtocol,
+} from './deviceCatalog';
 
-export type StreamProtocol = 'srt' | 'rtmp';
+export type { DeviceTypeId, StreamProtocol };
 
 export interface DevicePreset {
   id: DeviceTypeId;
+  companyId: CompanyId;
   /** UI에 보이는 이름 */
   label: string;
   protocol: StreamProtocol;
@@ -21,60 +24,36 @@ export interface DevicePreset {
   /** NDI 소스 이름 */
   ndiName: string;
   recommendedBitrateKbps: number;
+  width: number;
+  height: number;
+  fps: number;
+  latencyMs: number;
   /** Custom이면 프로토콜·경로·NDI를 사용자가 직접 설정 */
   editable: boolean;
 }
 
-export const DEVICE_PRESETS: readonly DevicePreset[] = [
-  {
-    id: 'liveu',
-    label: 'LiveU',
-    protocol: 'srt',
-    path: 'liveu',
-    ndiName: 'LIVEU-IN',
-    recommendedBitrateKbps: 4000,
-    editable: false,
-  },
-  {
-    id: 'liveu-plus',
-    label: 'LiveU Plus',
-    protocol: 'srt',
-    path: 'liveu-plus',
-    ndiName: 'LIVEU-PLUS-IN',
-    recommendedBitrateKbps: 6000,
-    editable: false,
-  },
-  {
-    id: 'vidiu-go',
-    label: 'VidiU Go',
-    protocol: 'rtmp',
-    path: 'vidiu',
-    ndiName: 'VIDIU-IN',
-    recommendedBitrateKbps: 4000,
-    editable: false,
-  },
-  {
-    id: 'yolobox-pro',
-    label: 'YoloBox Pro',
-    protocol: 'rtmp',
-    path: 'yolobox',
-    ndiName: 'YOLOBOX-IN',
-    recommendedBitrateKbps: 4500,
-    editable: false,
-  },
-  {
-    id: 'custom',
-    label: 'Custom',
-    protocol: 'srt',
-    path: 'custom',
-    ndiName: 'CUSTOM-IN',
-    recommendedBitrateKbps: 4000,
-    editable: true,
-  },
-] as const;
+function productToPreset(p: DeviceProduct): DevicePreset {
+  const d: BridgeDefaults = p.bridgeDefaults;
+  return {
+    id: p.id,
+    companyId: p.companyId,
+    label: p.label,
+    protocol: d.protocol,
+    path: d.path,
+    ndiName: d.ndiName,
+    recommendedBitrateKbps: d.recommendedBitrateKbps,
+    width: d.width,
+    height: d.height,
+    fps: d.fps,
+    latencyMs: d.latencyMs,
+    editable: p.editable,
+  };
+}
 
-export function getPreset(id: DeviceTypeId): DevicePreset {
-  return DEVICE_PRESETS.find((p) => p.id === id) ?? DEVICE_PRESETS[DEVICE_PRESETS.length - 1]!;
+export const DEVICE_PRESETS: readonly DevicePreset[] = DEVICE_PRODUCTS.map(productToPreset);
+
+export function getPreset(id: DeviceTypeId | string | undefined): DevicePreset {
+  return productToPreset(getProduct(id));
 }
 
 export function sanitizePath(raw: string): string {
@@ -104,11 +83,28 @@ export interface BridgeConnection {
   path: string;
   ndiName: string;
   enabled: boolean;
+  /** 세션 기본 비트레이트(kbps) — 연결 시 제품 기본값으로 채움 */
+  recommendedBitrateKbps?: number;
+  width?: number;
+  height?: number;
+  fps?: number;
 }
 
 export function connectionFromPreset(
   typeId: DeviceTypeId,
-  overrides?: Partial<Pick<BridgeConnection, 'label' | 'protocol' | 'path' | 'ndiName'>>,
+  overrides?: Partial<
+    Pick<
+      BridgeConnection,
+      | 'label'
+      | 'protocol'
+      | 'path'
+      | 'ndiName'
+      | 'recommendedBitrateKbps'
+      | 'width'
+      | 'height'
+      | 'fps'
+    >
+  >,
 ): BridgeConnection {
   const p = getPreset(typeId);
   return {
@@ -119,6 +115,10 @@ export function connectionFromPreset(
     path: sanitizePath(overrides?.path || p.path),
     ndiName: (overrides?.ndiName || p.ndiName).trim() || p.ndiName,
     enabled: true,
+    recommendedBitrateKbps: overrides?.recommendedBitrateKbps ?? p.recommendedBitrateKbps,
+    width: overrides?.width ?? p.width,
+    height: overrides?.height ?? p.height,
+    fps: overrides?.fps ?? p.fps,
   };
 }
 
@@ -149,16 +149,34 @@ export function migrateConnections(
         id,
         deviceType,
         label: typeof o.label === 'string' && o.label.trim() ? o.label.trim() : preset.label,
-        protocol: o.protocol === 'rtmp' ? 'rtmp' : 'srt',
+        protocol: o.protocol === 'rtmp' ? 'rtmp' : o.protocol === 'srt' ? 'srt' : preset.protocol,
         path: sanitizePath(typeof o.path === 'string' ? o.path : preset.path),
         ndiName:
           typeof o.ndiName === 'string' && o.ndiName.trim()
             ? o.ndiName.trim()
             : preset.ndiName,
         enabled: o.enabled !== false,
+        recommendedBitrateKbps:
+          typeof o.recommendedBitrateKbps === 'number'
+            ? o.recommendedBitrateKbps
+            : preset.recommendedBitrateKbps,
+        width: typeof o.width === 'number' ? o.width : preset.width,
+        height: typeof o.height === 'number' ? o.height : preset.height,
+        fps: typeof o.fps === 'number' ? o.fps : preset.fps,
       });
     }
     if (out.length > 0) return out;
   }
   return defaultConnections(legacy);
 }
+
+export type { CompanyId, DeviceProduct, BridgeDefaults };
+export {
+  DEVICE_COMPANIES,
+  DEVICE_PRODUCTS,
+  getCompany,
+  getProduct,
+  productsForCompany,
+  companyIdForDevice,
+  formatSetupGuide,
+} from './deviceCatalog';

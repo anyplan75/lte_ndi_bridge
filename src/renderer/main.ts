@@ -1,7 +1,12 @@
 import './styles.css';
 import QRCode from 'qrcode';
+import type { CompanyId } from '../shared/deviceCatalog';
 import {
-  DEVICE_PRESETS,
+  DEVICE_COMPANIES,
+  companyIdForDevice,
+  formatSetupGuide,
+  getProduct,
+  productsForCompany,
   type BridgeConnection,
   type DeviceTypeId,
   type StreamProtocol,
@@ -36,8 +41,19 @@ let qrDataUrl = '';
 let qrJson = '';
 let qrHostChoice: QrHostChoice = 'lan';
 let qrCustomHost = '';
+let addCompanyId: CompanyId = 'liveu';
 let addDeviceType: DeviceTypeId = 'liveu';
+let showSetupGuide = true;
 let customDraft = { protocol: 'srt' as StreamProtocol, path: 'custom', ndiName: 'CUSTOM-IN', label: 'Custom' };
+
+function syncPickerFromSettings(): void {
+  if (!snap) return;
+  addCompanyId = snap.settings.lastCompanyId || companyIdForDevice(snap.settings.lastDeviceTypeId);
+  addDeviceType = snap.settings.lastDeviceTypeId || productsForCompany(addCompanyId)[0]!.id;
+  if (companyIdForDevice(addDeviceType) !== addCompanyId) {
+    addDeviceType = productsForCompany(addCompanyId)[0]!.id;
+  }
+}
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -66,14 +82,15 @@ async function refreshQr(): Promise<void> {
     qrDataUrl = '';
     return;
   }
-  const preset = DEVICE_PRESETS.find((p) => p.id === conn.deviceType);
+  const product = getProduct(conn.deviceType);
   const payload = buildConnectQrForConnection({
     settings: snap.settings,
     network: snap.network,
     connection: conn,
     hostChoice: qrHostChoice,
     customHost: qrCustomHost,
-    recommendedBitrateKbps: preset?.recommendedBitrateKbps,
+    recommendedBitrateKbps:
+      conn.recommendedBitrateKbps ?? product.bridgeDefaults.recommendedBitrateKbps,
   });
   qrJson = qrToJson(payload);
   try {
@@ -103,7 +120,7 @@ function render(): void {
     <div>
       <p class="text-accent text-xs tracking-[0.2em] uppercase mb-1">Broadcast Relay</p>
       <h1 class="text-3xl font-semibold tracking-tight">LTE-NDI Bridge</h1>
-      <p class="text-mute text-sm mt-1">유니버설: LiveU · VidiU · YoloBox · Custom → NDI (연결 수 제한 없음)</p>
+      <p class="text-mute text-sm mt-1">회사 → 제품 선택 · 세팅 안내 · NDI (연결 수 제한 없음)</p>
     </div>
     <button id="btn-run" class="px-6 py-3 rounded-md text-sm font-semibold border transition
       ${st.running ? 'bg-danger/20 border-danger text-danger' : 'bg-accent/15 border-accent text-accent'}">
@@ -191,16 +208,74 @@ function render(): void {
         <div class="space-y-2 mb-3">
           ${st.connections.map((c) => connectionRow(c, channels[c.id], c.id === conn?.id)).join('')}
         </div>
+        ${addConnectionPanel(conn)}
+      </div>
+    </div>
+
+    <div class="rounded-lg border border-accent/30 bg-panel/80 p-4 space-y-3">
+      <h2 class="text-sm font-medium text-accent">센더 연결 QR</h2>
+      <p class="text-xs text-mute">${conn ? esc(conn.label) : '연결을 선택하세요'}</p>
+      <div class="flex justify-center bg-white rounded p-2 min-h-[200px] items-center">
+        ${qrDataUrl ? `<img src="${qrDataUrl}" alt="연결 QR" class="w-[240px] h-[240px]" />` : `<span class="text-mute text-xs">QR 생성 중…</span>`}
+      </div>
+      <p class="text-xs text-mute leading-relaxed">선택 연결의 프로토콜·경로·권장 비트레이트가 QR에 포함됩니다. Cam Sender 스캔 시 프로필·품질 기본값으로 저장됩니다. 하드웨어 세팅은 왼쪽「세팅 안내」를 보세요.</p>
+      <button id="btn-copy-qr" class="w-full px-3 py-2 rounded border border-white/10 hover:border-accent/40 text-sm">QR JSON 복사</button>
+      ${
+        connUrls
+          ? `<button id="btn-copy-pub" class="w-full text-left px-3 py-2 rounded border border-white/10 hover:border-accent/40 text-xs font-mono break-all">
+        게시 URL<br/><span class="text-mute">${esc(connUrls.publishUrl)}</span>
+      </button>`
+          : ''
+      }
+      ${copyFlash ? `<p class="text-accent text-xs">${esc(copyFlash)}</p>` : ''}
+    </div>
+  </section>
+
+  <section class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+    ${st.connections.map((c) => channelCard(c, channels[c.id])).join('')}
+  </section>
+  `;
+
+  bind();
+}
+
+function addConnectionPanel(conn: BridgeConnection | null): string {
+  const products = productsForCompany(addCompanyId);
+  const product = getProduct(addDeviceType);
+  const defaults = product.bridgeDefaults;
+  const selectedProduct = conn ? getProduct(conn.deviceType) : product;
+  /** 안내: 방금 고른 제품 우선(추가 전 읽기). 선택 연결이 있으면 그 제품도 표시 */
+  const guideProduct = product;
+  const guideText = formatSetupGuide(guideProduct);
+
+  return `
         <div class="rounded border border-white/10 p-3 bg-[#0e1118]/60 space-y-2">
-          <p class="text-xs text-mute">연결 추가 — 프리셋 또는 Custom(SRT/RTMP·경로·NDI)</p>
+          <p class="text-xs text-mute">연결 추가 — 회사 → 제품 (연결 시 해당 기본 세팅 적용)</p>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <label class="block text-xs text-mute">회사
+              <select id="addCompany" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-2 py-2 text-sm">
+                ${DEVICE_COMPANIES.map(
+                  (c) =>
+                    `<option value="${c.id}" ${addCompanyId === c.id ? 'selected' : ''}>${esc(c.label)}</option>`,
+                ).join('')}
+              </select>
+            </label>
+            <label class="block text-xs text-mute">제품
+              <select id="addDeviceType" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-2 py-2 text-sm">
+                ${products
+                  .map(
+                    (p) =>
+                      `<option value="${p.id}" ${addDeviceType === p.id ? 'selected' : ''}>${esc(p.label)}</option>`,
+                  )
+                  .join('')}
+              </select>
+            </label>
+          </div>
+          <p class="text-xs text-mute">${esc(product.blurbKo)}</p>
+          <p class="text-xs font-mono text-ink/90">기본: ${esc(defaults.protocol.toUpperCase())} · ${esc(defaults.resolution)}@${defaults.fps} · ${defaults.recommendedBitrateKbps}kbps · path ${esc(defaults.path)} · NDI ${esc(defaults.ndiName)}</p>
           <div class="flex flex-wrap gap-2">
-            <select id="addDeviceType" class="bg-[#0e1118] border border-white/10 rounded px-2 py-2 text-sm flex-1 min-w-[140px]">
-              ${DEVICE_PRESETS.map(
-                (p) =>
-                  `<option value="${p.id}" ${addDeviceType === p.id ? 'selected' : ''}>${esc(p.label)}${p.editable ? ' (직접)' : ''}</option>`,
-              ).join('')}
-            </select>
-            <button id="btn-add-conn" class="px-3 py-2 text-sm rounded border border-accent/40 text-accent hover:bg-accent/10">추가</button>
+            <button id="btn-add-conn" class="px-3 py-2 text-sm rounded border border-accent/40 text-accent hover:bg-accent/10">이 제품으로 추가</button>
+            <button id="btn-toggle-guide" class="px-3 py-2 text-sm rounded border border-white/10 text-mute hover:text-ink">${showSetupGuide ? '세팅 안내 숨기기' : '세팅 안내 보기'}</button>
           </div>
           <div id="customFields" class="${addDeviceType === 'custom' ? '' : 'hidden'} grid grid-cols-2 gap-2">
             <label class="block text-xs text-mute">표시 이름
@@ -219,6 +294,11 @@ function render(): void {
               <input id="customNdi" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-2 py-1.5 text-sm font-mono" value="${esc(customDraft.ndiName)}" />
             </label>
           </div>
+          ${
+            showSetupGuide
+              ? `<div class="mt-2 max-h-64 overflow-y-auto rounded border border-white/10 bg-black/30 p-3 text-xs text-mute whitespace-pre-wrap leading-relaxed">${esc(guideText)}</div>`
+              : ''
+          }
         </div>
         ${
           conn
@@ -240,39 +320,11 @@ function render(): void {
             <label class="block text-xs text-mute">경로
               <input id="editPath" data-conn="${esc(conn.id)}" class="mt-1 w-full bg-[#0e1118] border border-white/10 rounded px-2 py-1.5 text-sm font-mono" value="${esc(conn.path)}" />
             </label>`
-              : `<p class="col-span-2 text-xs text-mute">${esc(conn.protocol.toUpperCase())} · path <span class="font-mono">${esc(conn.path)}</span></p>`
+              : `<p class="col-span-2 text-xs text-mute">${esc(conn.protocol.toUpperCase())} · path <span class="font-mono">${esc(conn.path)}</span> · 기본 ${conn.width || selectedProduct.bridgeDefaults.width}x${conn.height || selectedProduct.bridgeDefaults.height}@${conn.fps || selectedProduct.bridgeDefaults.fps} · ${conn.recommendedBitrateKbps || selectedProduct.bridgeDefaults.recommendedBitrateKbps}kbps</p>`
           }
         </div>`
             : ''
-        }
-      </div>
-    </div>
-
-    <div class="rounded-lg border border-accent/30 bg-panel/80 p-4 space-y-3">
-      <h2 class="text-sm font-medium text-accent">센더 연결 QR</h2>
-      <p class="text-xs text-mute">${conn ? esc(conn.label) : '연결을 선택하세요'}</p>
-      <div class="flex justify-center bg-white rounded p-2 min-h-[200px] items-center">
-        ${qrDataUrl ? `<img src="${qrDataUrl}" alt="연결 QR" class="w-[240px] h-[240px]" />` : `<span class="text-mute text-xs">QR 생성 중…</span>`}
-      </div>
-      <p class="text-xs text-mute leading-relaxed">선택한 기기 프리셋(프로토콜·경로)이 QR에 포함됩니다. Cam Sender에서 스캔하면 프로필로 저장됩니다.</p>
-      <button id="btn-copy-qr" class="w-full px-3 py-2 rounded border border-white/10 hover:border-accent/40 text-sm">QR JSON 복사</button>
-      ${
-        connUrls
-          ? `<button id="btn-copy-pub" class="w-full text-left px-3 py-2 rounded border border-white/10 hover:border-accent/40 text-xs font-mono break-all">
-        게시 URL<br/><span class="text-mute">${esc(connUrls.publishUrl)}</span>
-      </button>`
-          : ''
-      }
-      ${copyFlash ? `<p class="text-accent text-xs">${esc(copyFlash)}</p>` : ''}
-    </div>
-  </section>
-
-  <section class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-    ${st.connections.map((c) => channelCard(c, channels[c.id])).join('')}
-  </section>
-  `;
-
-  bind();
+        }`;
 }
 
 function connectionRow(
@@ -392,6 +444,15 @@ function bind(): void {
     el.addEventListener('click', async () => {
       const id = (el as HTMLElement).dataset.select!;
       snap = await window.lteBridge.selectConnection(id);
+      const c = snap.settings.connections.find((x) => x.id === id);
+      if (c) {
+        addDeviceType = c.deviceType;
+        addCompanyId = companyIdForDevice(c.deviceType);
+        snap = await window.lteBridge.updateSettings({
+          lastCompanyId: addCompanyId,
+          lastDeviceTypeId: addDeviceType,
+        });
+      }
       await refreshQr();
       render();
     });
@@ -406,9 +467,31 @@ function bind(): void {
     });
   });
 
+  const addCompanyEl = document.getElementById('addCompany') as HTMLSelectElement | null;
+  addCompanyEl?.addEventListener('change', async () => {
+    addCompanyId = addCompanyEl.value as CompanyId;
+    const first = productsForCompany(addCompanyId)[0]!;
+    addDeviceType = first.id;
+    snap = await window.lteBridge.updateSettings({
+      lastCompanyId: addCompanyId,
+      lastDeviceTypeId: addDeviceType,
+    });
+    render();
+  });
+
   const addTypeEl = document.getElementById('addDeviceType') as HTMLSelectElement | null;
-  addTypeEl?.addEventListener('change', () => {
+  addTypeEl?.addEventListener('change', async () => {
     addDeviceType = addTypeEl.value as DeviceTypeId;
+    addCompanyId = companyIdForDevice(addDeviceType);
+    snap = await window.lteBridge.updateSettings({
+      lastCompanyId: addCompanyId,
+      lastDeviceTypeId: addDeviceType,
+    });
+    render();
+  });
+
+  document.getElementById('btn-toggle-guide')?.addEventListener('click', () => {
+    showSetupGuide = !showSetupGuide;
     render();
   });
 
@@ -423,6 +506,7 @@ function bind(): void {
     } else {
       snap = await window.lteBridge.addConnection(addDeviceType);
     }
+    syncPickerFromSettings();
     await refreshQr();
     render();
   });
@@ -502,12 +586,14 @@ function bind(): void {
 
 async function boot(): Promise<void> {
   snap = await window.lteBridge.getState();
+  syncPickerFromSettings();
   if (snap.network.lanIp) qrHostChoice = 'lan';
   else if (snap.network.tailscaleIp) qrHostChoice = 'tailscale';
   await refreshQr();
   render();
   window.lteBridge.onUpdate(async (s) => {
     snap = s;
+    syncPickerFromSettings();
     await refreshQr();
     render();
   });
