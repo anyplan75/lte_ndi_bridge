@@ -99,7 +99,7 @@
       "extendInfo": {
         "ElectronTeamID": "ZJYZ656BL8"
       },
-      "identity": "3rd Party Mac Developer Application: JUN CHO (ZJYZ656BL8)"
+      "identity": "JUN CHO (ZJYZ656BL8)"
     },
     "dmg": {
       "artifactName": "LTE-NDI-Bridge-${version}-mac-${arch}.dmg"
@@ -127,7 +127,7 @@
     "portable": {
       "artifactName": "LTE-NDI-Bridge-${version}-portable.exe"
     },
-    "buildVersion": "9"
+    "buildVersion": "10"
   },
   "allowScripts": {
     "electron@33.4.11": true,
