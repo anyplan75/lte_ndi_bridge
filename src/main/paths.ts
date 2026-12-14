@@ -2,8 +2,18 @@ import fs from 'fs';
 import path from 'path';
 import { app } from 'electron';
 
+/** 소스 트리에서 실행 중인지 (vendor·relay 경로용). 패키지되지 않은 electron . 포함. */
 export function isDev(): boolean {
   return !app.isPackaged;
+}
+
+/**
+ * Vite 개발 서버(5173)를 쓸지.
+ * `npm start`는 프로덕션 렌더러를 쓰므로 false.
+ * `npm run dev`만 LTE_NDI_VITE=1 로 true.
+ */
+export function useViteDevServer(): boolean {
+  return process.env.LTE_NDI_VITE === '1';
 }
 
 export function projectRoot(): string {

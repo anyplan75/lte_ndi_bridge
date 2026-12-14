@@ -36,6 +36,7 @@ fi
 make_ent() {
   local out="$1" app_id="$2" inherit="$3"
   if [[ "$inherit" == "1" ]]; then
+    # 도우미: inherit + JIT만. 네트워크/앱그룹 재기재·disable-library-validation 금지.
     cat > "$out" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -44,19 +45,23 @@ make_ent() {
   <key>com.apple.developer.team-identifier</key><string>${TEAM}</string>
   <key>com.apple.security.app-sandbox</key><true/>
   <key>com.apple.security.inherit</key><true/>
+  <key>com.apple.security.cs.allow-jit</key><true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
 </dict></plist>
 EOF
   else
+    # 메인: application-groups로 MachPortRendezvous 허용 (macOS 26 TF 즉시종료 방지)
     cat > "$out" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>com.apple.application-identifier</key><string>${TEAM}.${app_id}</string>
   <key>com.apple.developer.team-identifier</key><string>${TEAM}</string>
+  <key>com.apple.security.application-groups</key>
+  <array><string>${TEAM}.${BUNDLE}</string></array>
   <key>com.apple.security.app-sandbox</key><true/>
   <key>com.apple.security.cs.allow-jit</key><true/>
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
-  <key>com.apple.security.cs.disable-library-validation</key><true/>
   <key>com.apple.security.network.client</key><true/>
   <key>com.apple.security.network.server</key><true/>
   <key>com.apple.security.files.user-selected.read-write</key><true/>
@@ -82,12 +87,14 @@ sign_resource() {
   fi
 }
 
-echo "== Info.plist MinOS 12 / build $BUILD_VERSION =="
+echo "== Info.plist MinOS 12 / build $BUILD_VERSION / ElectronTeamID =="
 /usr/libexec/PlistBuddy -c 'Set :LSMinimumSystemVersion 12.0' "$APP/Contents/Info.plist" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c 'Add :LSMinimumSystemVersion string 12.0' "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_VERSION}" "$APP/Contents/Info.plist" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${BUILD_VERSION}" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 0.1.0' "$APP/Contents/Info.plist" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Set :ElectronTeamID ${TEAM}" "$APP/Contents/Info.plist" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Add :ElectronTeamID string ${TEAM}" "$APP/Contents/Info.plist"
 
 echo "== Main provision =="
 cp -f "$PROF_MAIN" "$APP/Contents/embedded.provisionprofile"
