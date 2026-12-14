@@ -36,11 +36,42 @@ function isVirtualIface(name: string): boolean {
   );
 }
 
+/** macOS/Linux: 기본 게이트웨이 인터페이스 (아이폰이 쓰는 실제 출구) */
+async function defaultRouteIface(): Promise<string | null> {
+  try {
+    if (process.platform === 'darwin') {
+      const { stdout } = await execFileAsync('route', ['-n', 'get', 'default'], {
+        timeout: 2000,
+      });
+      const m = stdout.match(/interface:\s*(\S+)/i);
+      return m?.[1] ?? null;
+    }
+    if (process.platform === 'linux') {
+      const { stdout } = await execFileAsync('ip', ['route', 'show', 'default'], {
+        timeout: 2000,
+      });
+      const m = stdout.match(/\bdev\s+(\S+)/);
+      return m?.[1] ?? null;
+    }
+    if (process.platform === 'win32') {
+      // Get-NetRoute 대신 route print 의 0.0.0.0 첫 행 — 복잡하므로 생략(점수만 사용)
+      return null;
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
 /**
  * LAN 광고용 점수. 192.168 > 10.x > 기타 사설 > 172.16–31(가상망에 자주 씀).
- * 가상 인터페이스는 크게 감점.
+ * 가상 인터페이스는 크게 감점. 기본 라우트·en0 가산.
  */
-function scoreLanCandidate(ip: string, ifaceName: string): number {
+function scoreLanCandidate(
+  ip: string,
+  ifaceName: string,
+  defaultIface: string | null
+): number {
   let score = 0;
   if (ip.startsWith('192.168.')) score += 100;
   else if (ip.startsWith('10.')) score += 70;
@@ -51,12 +82,20 @@ function scoreLanCandidate(ip: string, ifaceName: string): number {
   // Windows Default Switch / 내부망
   if (/^172\.31\./.test(ip)) score -= 40;
   if (/^172\.1[6-9]\.|^172\.2\d\./.test(ip) && isVirtualIface(ifaceName)) score -= 20;
+
+  const lower = ifaceName.toLowerCase();
+  if (defaultIface && lower === defaultIface.toLowerCase()) score += 50;
+  // Mac mini: 유선 en0 를 Wi‑Fi en1 보다 살짝 선호 (둘 다 192.168일 때)
+  if (lower === 'en0') score += 8;
+  if (lower === 'eth0') score += 8;
+
   return score;
 }
 
 export async function detectNetwork(publicIpHint: string | null): Promise<NetworkHints> {
   const ifaces = os.networkInterfaces();
   let tailscaleIp: string | null = null;
+  const defaultIface = await defaultRouteIface();
   const lanCandidates: { ip: string; name: string; score: number }[] = [];
 
   for (const [name, list] of Object.entries(ifaces)) {
@@ -73,7 +112,7 @@ export async function detectNetwork(publicIpHint: string | null): Promise<Networ
         lanCandidates.push({
           ip: n.address,
           name,
-          score: scoreLanCandidate(n.address, name),
+          score: scoreLanCandidate(n.address, name, defaultIface),
         });
       }
     }

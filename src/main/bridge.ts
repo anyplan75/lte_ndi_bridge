@@ -237,7 +237,7 @@ export class BridgeController {
   async start(): Promise<BridgeSnapshot> {
     this.authBanner = null;
     if (this.settings.mode === 'direct') {
-      const r = this.localRelay.start();
+      const r = await this.localRelay.start();
       if (!r.ok) {
         this.authBanner = r.error || '로컬 릴레이 시작 실패';
         this.push();
