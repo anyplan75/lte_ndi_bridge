@@ -1,0 +1,139 @@
+{
+  "name": "lte-ndi-bridge",
+  "version": "0.1.0",
+  "description": "LTE-NDI Bridge — LiveU/VidiU → NDI (Direct / Relay)",
+  "main": "out/main/index.js",
+  "author": "anyplan75",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "dev": "tsc -p tsconfig.main.json && concurrently -k \"tsc -p tsconfig.main.json -w\" \"vite\" \"wait-on tcp:5173 && LTE_NDI_VITE=1 electron .\"",
+    "build:main": "tsc -p tsconfig.main.json",
+    "build:renderer": "vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "start": "npm run build && electron .",
+    "pack:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir && node scripts/copy-exe-mac.js",
+    "pack:mac-dmg": "npm run build && electron-builder --mac dmg --x64 --arm64",
+    "pack:mas": "npm run build && electron-builder --mac mas",
+    "pack:win": "npm run build && electron-builder --win portable --x64 && node scripts/copy-exe-win.js",
+    "pack:win-dir": "npm run build && electron-builder --win dir --x64 && node scripts/copy-exe-win-dir.js",
+    "vendor:install": "bash scripts/install-vendor.sh",
+    "postinstall": "electron-builder install-app-deps || true"
+  },
+  "dependencies": {
+    "@types/qrcode": "^1.5.6",
+    "electron-store": "^8.2.0",
+    "koffi": "^3.5.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.0",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.16",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.anyplan.lte-ndi-bridge",
+    "productName": "LTE-NDI-Bridge",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "out/**/*",
+      "relay/mediamtx.direct.yml",
+      "package.json",
+      "node_modules/koffi/**",
+      "node_modules/@koromix/**"
+    ],
+    "asarUnpack": [
+      "**/node_modules/koffi/**",
+      "**/node_modules/@koromix/**"
+    ],
+    "extraResources": [
+      {
+        "from": "relay",
+        "to": "relay",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.video",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "target": [
+        "dir"
+      ],
+      "extraResources": [
+        {
+          "from": "vendor/darwin",
+          "to": "vendor",
+          "filter": [
+            "**/*"
+          ]
+        }
+      ],
+      "extendInfo": {
+        "ElectronTeamID": "ZJYZ656BL8",
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "identity": "Apple Development: Created via API (6663F8C3UY)"
+    },
+    "mas": {
+      "type": "distribution",
+      "category": "public.app-category.video",
+      "entitlements": "build/entitlements.mas.plist",
+      "entitlementsInherit": "build/entitlements.mas.inherit.plist",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "provisioningProfile": "build/mac_app_store.provisionprofile",
+      "extendInfo": {
+        "ElectronTeamID": "ZJYZ656BL8",
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "identity": "JUN CHO (ZJYZ656BL8)"
+    },
+    "dmg": {
+      "artifactName": "LTE-NDI-Bridge-${version}-mac-${arch}.dmg"
+    },
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "extraResources": [
+        {
+          "from": "vendor/win32",
+          "to": "vendor",
+          "filter": [
+            "**/*"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "LTE-NDI-Bridge-${version}-portable.exe"
+    },
+    "buildVersion": "12"
+  },
+  "allowScripts": {
+    "electron@33.4.11": true,
+    "esbuild@0.25.12": true,
+    "koffi@3.5.0": true
+  }
+}

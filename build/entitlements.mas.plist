@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 프로파일 앱 식별자와 동일해야 TestFlight 설치·실행이 된다. -->
+	<key>com.apple.application-identifier</key>
+	<string>ZJYZ656BL8.com.anyplan.lte-ndi-bridge</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>ZJYZ656BL8</string>
+	<!-- 부모↔자식 Mach 포트 통로. TEAMID.번들ID 형식. group. 접두사·disable-library-validation 금지.
+	     없으면 macOS 26 샌드박스가 MachPortRendezvousServer를 막아 시작 직후 종료된다. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>ZJYZ656BL8.com.anyplan.lte-ndi-bridge</string>
+	</array>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.network.server</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+</dict>
+</plist>
