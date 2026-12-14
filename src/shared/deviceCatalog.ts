@@ -1,16 +1,27 @@
 /**
  * 회사 → 제품 → 특성·브리지 기본값·하드웨어 세팅 안내 카탈로그.
  * 조사 출처: LiveU Solo Help (solohelp.liveu.tv), Teradek VidiU Go Reference Guide,
- * YoloLiv 공식 블로그(Custom RTMP / Platform). 초보용 한국어 안내.
+ * YoloLiv 공식 블로그(Custom RTMP / Platform), LTE-Cam-Sender QR Direct.
+ * 초보용 한국어 안내. 폰 송출은 안정성 > 간편함 > 화질.
  */
 
-export type CompanyId = 'liveu' | 'teradek' | 'yololiv' | 'custom';
+export type CompanyId =
+  | 'liveu'
+  | 'teradek'
+  | 'yololiv'
+  | 'apple'
+  | 'samsung'
+  | 'android'
+  | 'custom';
 
 export type DeviceTypeId =
   | 'liveu'
   | 'liveu-plus'
   | 'vidiu-go'
   | 'yolobox-pro'
+  | 'iphone'
+  | 'galaxy'
+  | 'android-phone'
   | 'custom';
 
 export type StreamProtocol = 'srt' | 'rtmp';
@@ -101,6 +112,24 @@ export const DEVICE_COMPANIES: readonly DeviceCompany[] = [
     label: 'YoloLiv',
     blurbKo: 'YoloBox Pro · Platform 탭 Custom RTMP(S)',
     productIds: ['yolobox-pro'],
+  },
+  {
+    id: 'apple',
+    label: 'Apple',
+    blurbKo: 'iPhone · LTE-Cam-Sender 앱으로 QR Direct 송출',
+    productIds: ['iphone'],
+  },
+  {
+    id: 'samsung',
+    label: 'Samsung',
+    blurbKo: 'Galaxy · LTE-Cam-Sender 앱으로 QR Direct 송출',
+    productIds: ['galaxy'],
+  },
+  {
+    id: 'android',
+    label: 'Android',
+    blurbKo: '기타 안드로이드 폰 · LTE-Cam-Sender QR Direct',
+    productIds: ['android-phone'],
   },
   {
     id: 'custom',
@@ -496,6 +525,242 @@ export const DEVICE_PRODUCTS: readonly DeviceProduct[] = [
         '이메일이 안 오면 스팸함·다른 브라우저로 링크를 열어 보세요.',
         'YoloCast 웹 Destinations에 추가하면 박스로 동기화됩니다.',
         '본딩 옵션을 켠 뒤에는 최종 RTMP 목적지까지 한 번 더 실기하세요.',
+      ],
+    },
+  },
+  {
+    id: 'iphone',
+    companyId: 'apple',
+    label: 'iPhone (LTE-Cam-Sender)',
+    blurbKo: '아이폰 · Cam Sender QR Direct · 안정성 우선 720p',
+    editable: false,
+    characteristics: {
+      supportedProtocols: ['rtmp', 'srt'],
+      maxVideoBitrateKbps: 6000,
+      typicalResolutions: ['1280x720', '960x540', '640x360', '1920x1080'],
+      typicalFps: [30, 24],
+      codecs: ['H.264 (Cam Sender)'],
+      bondingNoteKo:
+        '하드웨어 본딩 없음. Wi‑Fi와 셀룰러(LTE/5G) 중 하나가 기본 경로입니다. 아웃도어에서는 안정 회선 우선.',
+      lanVsBondedKo:
+        'Direct(권장): 브리지와 같은 LAN/Tailscale에서 QR 스캔 → RTMP. Relay: 공개 호스트+테넌트(고급).',
+      authFieldsKo: [
+        'Cam Sender: QR에 호스트·포트·path·프로토콜 포함 (수동 입력 최소화)',
+        'Direct RTMP: 보통 Stream Key/비밀번호 없음',
+      ],
+      caveatsKo: [
+        '카메라·마이크 권한을 허용해야 송출됩니다.',
+        '백그라운드로 보내면 iOS가 송출을 끊을 수 있습니다. 송출 중에는 앱을 앞에 두세요.',
+        '저화질 프리셋(540p/360p)은 Cam Sender에서 선택 가능합니다(안정성 1순위).',
+      ],
+    },
+    bridgeDefaults: {
+      protocol: 'rtmp',
+      path: 'iphone',
+      ndiName: 'IPHONE-IN',
+      recommendedBitrateKbps: 1800,
+      resolution: '1280x720',
+      width: 1280,
+      height: 720,
+      fps: 30,
+      latencyMs: 500,
+      rtmpAuth: 'none',
+      srtIdField: 'streamid',
+    },
+    userFacingSetupGuide: {
+      summary:
+        '브리지에서 Direct를 켠 뒤 QR을 띄우고, 아이폰 LTE-Cam-Sender로 스캔하면 바로 송출합니다. 기본은 안정성 우선 720p·약 1.8Mbps입니다.',
+      steps: [
+        {
+          title: '1. 브리지에 iPhone 연결 추가',
+          detail:
+            '회사 Apple → 제품 iPhone (LTE-Cam-Sender) 추가 후 Direct 모드로 시작합니다. path `iphone`, NDI `IPHONE-IN`.',
+        },
+        {
+          title: '2. QR 표시',
+          detail: '브리지 화면의 Direct QR을 크게 띄웁니다. 폰과 PC가 같은 Wi‑Fi 또는 Tailscale인지 확인합니다.',
+        },
+        {
+          title: '3. Cam Sender에서 스캔',
+          detail:
+            'LTE-Cam-Sender 실행 → QR 스캔 → 카메라/마이크 허용 → 송출 시작. 저장 기기 목록에 남아 나중에 다시 고를 수 있습니다.',
+        },
+        {
+          title: '4. NDI 확인',
+          detail: 'OBS/vMix에서 `IPHONE-IN` 소스가 보이는지 확인합니다. 끊기면 Cam Sender에서 더 낮은 화질 프리셋을 고르세요.',
+        },
+      ],
+      fieldMap: [
+        {
+          deviceField: 'Cam Sender QR',
+          bridgeValue: 'Direct QR (host·1935·path iphone·rtmp)',
+          tip: 'QR만 스캔하면 됩니다. 수동 URL 입력은 고급.',
+        },
+        {
+          deviceField: '해상도 / 비트레이트',
+          bridgeValue: '기본 1280x720 · 1800kbps (앱에서 저화질 선택 가능)',
+        },
+        {
+          deviceField: 'NDI 이름',
+          bridgeValue: 'IPHONE-IN',
+        },
+      ],
+      tips: [
+        '현장 LTE가 불안정하면 540p/360p·낮은 비트레이트로 먼저 붙입니다.',
+        '기억된 장비 리스트에서 재연결하면 QR 없이도 같은 브리지로 돌아갈 수 있습니다.',
+        '저전력 모드·화면 잠금은 송출을 끊을 수 있습니다.',
+      ],
+    },
+  },
+  {
+    id: 'galaxy',
+    companyId: 'samsung',
+    label: 'Galaxy (LTE-Cam-Sender)',
+    blurbKo: '갤럭시 · Cam Sender QR Direct · 안정성 우선 720p',
+    editable: false,
+    characteristics: {
+      supportedProtocols: ['rtmp', 'srt'],
+      maxVideoBitrateKbps: 6000,
+      typicalResolutions: ['1280x720', '960x540', '640x360', '1920x1080'],
+      typicalFps: [30, 24],
+      codecs: ['H.264 (Cam Sender)'],
+      bondingNoteKo:
+        '하드웨어 본딩 없음. Wi‑Fi / LTE·5G 단일 경로. 갤럭시 배터리 최적화에 앱이 막히지 않게 예외를 허용하세요.',
+      lanVsBondedKo:
+        'Direct: 같은 LAN/Tailscale QR → RTMP. 핫스팟만 쓰는 경우 PC와 폰이 같은 핫스팟에 있어야 합니다.',
+      authFieldsKo: [
+        'Cam Sender QR에 Direct 연결 정보 포함',
+        'Direct RTMP: 보통 추가 인증 없음',
+      ],
+      caveatsKo: [
+        '설정 → 앱 → LTE-Cam-Sender → 배터리 사용량 제한 없음(또는 백그라운드 허용).',
+        '카메라 권한·근처 기기/로컬 네트워크 권한이 막히면 QR 연결이 실패할 수 있습니다.',
+        '저화질 프리셋은 Cam Sender에서 선택 가능(안정성 우선).',
+      ],
+    },
+    bridgeDefaults: {
+      protocol: 'rtmp',
+      path: 'galaxy',
+      ndiName: 'GALAXY-IN',
+      recommendedBitrateKbps: 1800,
+      resolution: '1280x720',
+      width: 1280,
+      height: 720,
+      fps: 30,
+      latencyMs: 500,
+      rtmpAuth: 'none',
+      srtIdField: 'streamid',
+    },
+    userFacingSetupGuide: {
+      summary:
+        '브리지 Direct QR을 갤럭시 LTE-Cam-Sender로 스캔합니다. 기본 720p·1.8Mbps로 붙이고, 끊기면 앱에서 저화질로 내립니다.',
+      steps: [
+        {
+          title: '1. 브리지에 Galaxy 연결',
+          detail: '회사 Samsung → Galaxy (LTE-Cam-Sender) 추가·Direct 시작. path `galaxy`, NDI `GALAXY-IN`.',
+        },
+        {
+          title: '2. 배터리·권한',
+          detail:
+            'Cam Sender 설치 후 카메라·마이크·알림 허용. 배터리 최적화가 송출을 끊지 않게 예외로 둡니다.',
+        },
+        {
+          title: '3. QR 스캔·송출',
+          detail: '브리지 QR 스캔 → 송출 시작. 저장 목록에 장비가 남습니다.',
+        },
+        {
+          title: '4. NDI 확인',
+          detail: 'vMix/OBS에서 `GALAXY-IN` 확인. 불안정하면 Cam Sender 저화질 프리셋.',
+        },
+      ],
+      fieldMap: [
+        {
+          deviceField: 'Cam Sender QR',
+          bridgeValue: 'Direct QR (path galaxy · rtmp · 1935)',
+        },
+        {
+          deviceField: '해상도 / 비트레이트',
+          bridgeValue: '기본 1280x720 · 1800kbps',
+        },
+        {
+          deviceField: 'NDI 이름',
+          bridgeValue: 'GALAXY-IN',
+        },
+      ],
+      tips: [
+        '원 UI / 배터리 보호가 백그라운드 제한을 강하게 걸면 송출 중 화면을 켠 채로 두세요.',
+        '같은 현장 Wi‑Fi가 혼잡하면 Tailscale Direct QR을 시도합니다.',
+      ],
+    },
+  },
+  {
+    id: 'android-phone',
+    companyId: 'android',
+    label: 'Android 폰 (LTE-Cam-Sender)',
+    blurbKo: '기타 안드로이드 · Cam Sender QR Direct · 안정성 우선',
+    editable: false,
+    characteristics: {
+      supportedProtocols: ['rtmp', 'srt'],
+      maxVideoBitrateKbps: 6000,
+      typicalResolutions: ['1280x720', '960x540', '640x360', '1920x1080'],
+      typicalFps: [30, 24],
+      codecs: ['H.264 (Cam Sender)'],
+      bondingNoteKo:
+        '본딩 없음. 제조사별 배터리·데이터 절약이 송출을 끊을 수 있어, 가능하면 절전 예외를 켭니다.',
+      lanVsBondedKo: 'Direct QR(RTMP) 권장. Relay는 고급·원격용.',
+      authFieldsKo: ['Cam Sender QR', 'Direct: 보통 인증 없음'],
+      caveatsKo: [
+        'OEM마다 권한·배터리 메뉴 이름이 다릅니다. “제한 없음/백그라운드 실행 허용”을 찾으세요.',
+        '저화질 프리셋을 Cam Sender에서 고를 수 있습니다.',
+      ],
+    },
+    bridgeDefaults: {
+      protocol: 'rtmp',
+      path: 'android',
+      ndiName: 'ANDROID-IN',
+      recommendedBitrateKbps: 1500,
+      resolution: '1280x720',
+      width: 1280,
+      height: 720,
+      fps: 30,
+      latencyMs: 500,
+      rtmpAuth: 'none',
+      srtIdField: 'streamid',
+    },
+    userFacingSetupGuide: {
+      summary:
+        '삼성·애플 목록에 없는 안드로이드 폰은 이 제품을 고릅니다. LTE-Cam-Sender QR Direct로 붙이며, 기본 비트레이트는 조금 더 낮게(1.5Mbps) 잡습니다.',
+      steps: [
+        {
+          title: '1. Android 폰 연결 추가',
+          detail: '회사 Android → Android 폰 (LTE-Cam-Sender). path `android`, NDI `ANDROID-IN`.',
+        },
+        {
+          title: '2. APK/스토어에서 Cam Sender 설치',
+          detail: '카메라·마이크·알림 권한 허용 후 브리지 Direct QR을 스캔합니다.',
+        },
+        {
+          title: '3. 송출·NDI',
+          detail: '송출 시작 → OBS/vMix `ANDROID-IN`. 끊기면 저화질 프리셋.',
+        },
+      ],
+      fieldMap: [
+        {
+          deviceField: 'Cam Sender QR',
+          bridgeValue: 'Direct QR (path android)',
+        },
+        {
+          deviceField: '해상도 / 비트레이트',
+          bridgeValue: '기본 1280x720 · 1500kbps',
+        },
+        {
+          deviceField: 'NDI 이름',
+          bridgeValue: 'ANDROID-IN',
+        },
+      ],
+      tips: [
+        '기종별 절전 예외를 꼭 확인하세요.',
+        '선호하는 기종이 갤럭시/아이폰이면 해당 회사 제품을 쓰는 편이 안내가 더 정확합니다.',
       ],
     },
   },

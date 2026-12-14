@@ -7,6 +7,8 @@ import type { AppSettings, BridgeSnapshot } from '../shared/types';
 
 let win: BrowserWindow | null = null;
 let bridge: BridgeController;
+/** 종료 중에는 stop→push→webContents.send 를 건너뛴다 (Object has been destroyed 방지) */
+let quitting = false;
 
 function createWindow(): void {
   win = new BrowserWindow({
@@ -23,6 +25,10 @@ function createWindow(): void {
     },
   });
 
+  win.on('closed', () => {
+    win = null;
+  });
+
   if (useViteDevServer()) {
     void win.loadURL('http://127.0.0.1:5173');
   } else {
@@ -31,7 +37,14 @@ function createWindow(): void {
 }
 
 function broadcast(snap: BridgeSnapshot): void {
-  win?.webContents.send('bridge:update', snap);
+  if (quitting || !win || win.isDestroyed()) return;
+  const wc = win.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  try {
+    wc.send('bridge:update', snap);
+  } catch {
+    /* 창/웹콘텐츠가 이미 파괴된 경우 무시 */
+  }
 }
 
 app.whenReady().then(async () => {
@@ -64,11 +77,18 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on('window-all-closed', () => {
-  bridge?.stop();
-  if (process.platform !== 'darwin') app.quit();
+/** 종료 순서: before-quit → 브리지 정지(무푸시) → 창 파괴. window-all-closed는 중복 stop 생략 */
+app.on('before-quit', () => {
+  if (quitting) return;
+  quitting = true;
+  bridge?.stop({ emit: false });
 });
 
-app.on('before-quit', () => {
-  bridge?.stop();
+app.on('window-all-closed', () => {
+  if (!quitting) {
+    quitting = true;
+    bridge?.stop({ emit: false });
+  }
+  win = null;
+  if (process.platform !== 'darwin') app.quit();
 });

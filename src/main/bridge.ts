@@ -274,7 +274,10 @@ export class BridgeController {
     }
   }
 
-  stop(): BridgeSnapshot {
+  /**
+   * @param opts.emit false 이면 UI 푸시 생략 (앱 종료 시 파괴된 webContents 보호)
+   */
+  stop(opts?: { emit?: boolean }): BridgeSnapshot {
     this.settings.running = false;
     for (const id of Object.keys(this.runners)) {
       this.runners[id]?.stop();
@@ -285,7 +288,7 @@ export class BridgeController {
     }
     this.localRelay.stop();
     this.authBanner = null;
-    this.push();
+    if (opts?.emit !== false) this.push();
     return this.getSnapshot();
   }
 
