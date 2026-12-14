@@ -7,12 +7,12 @@
   "license": "UNLICENSED",
   "private": true,
   "scripts": {
-    "dev": "tsc -p tsconfig.main.json && concurrently -k \"tsc -p tsconfig.main.json -w\" \"vite\" \"wait-on tcp:5173 && electron .\"",
+    "dev": "tsc -p tsconfig.main.json && concurrently -k \"tsc -p tsconfig.main.json -w\" \"vite\" \"wait-on tcp:5173 && LTE_NDI_VITE=1 electron .\"",
     "build:main": "tsc -p tsconfig.main.json",
     "build:renderer": "vite build",
     "build": "npm run build:main && npm run build:renderer",
     "start": "npm run build && electron .",
-    "pack:mac": "npm run build && electron-builder --mac dir && node scripts/copy-exe-mac.js",
+    "pack:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir && node scripts/copy-exe-mac.js",
     "pack:mac-dmg": "npm run build && electron-builder --mac dmg --x64 --arm64",
     "pack:mas": "npm run build && electron-builder --mac mas",
     "pack:win": "npm run build && electron-builder --win portable --x64 && node scripts/copy-exe-win.js",
@@ -86,7 +86,7 @@
       "extendInfo": {
         "ElectronTeamID": "ZJYZ656BL8"
       },
-      "identity": "3rd Party Mac Developer Application: JUN CHO (ZJYZ656BL8)"
+      "identity": "Apple Development: Created via API (6663F8C3UY)"
     },
     "mas": {
       "type": "distribution",

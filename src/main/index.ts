@@ -2,7 +2,7 @@ import { app, BrowserWindow, clipboard, ipcMain } from 'electron';
 import path from 'path';
 import type { BridgeConnection, DeviceTypeId } from '../shared/devicePresets';
 import { BridgeController } from './bridge';
-import { isDev } from './paths';
+import { useViteDevServer } from './paths';
 import type { AppSettings, BridgeSnapshot } from '../shared/types';
 
 let win: BrowserWindow | null = null;
@@ -23,7 +23,7 @@ function createWindow(): void {
     },
   });
 
-  if (isDev()) {
+  if (useViteDevServer()) {
     void win.loadURL('http://127.0.0.1:5173');
   } else {
     void win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
