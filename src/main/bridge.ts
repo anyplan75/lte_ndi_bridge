@@ -71,7 +71,7 @@ export class BridgeController {
     const rawHadPhone = rawList.some((item) => {
       if (!item || typeof item !== 'object') return false;
       const t = (item as { deviceType?: string }).deviceType;
-      return t === 'iphone' || t === 'galaxy' || t === 'android';
+      return t === 'iphone' || t === 'galaxy' || t === 'android-phone';
     });
     const connections = migrateConnections(raw.connections, {
       ndiLiveu: raw.ndiLiveu,
@@ -81,7 +81,8 @@ export class BridgeController {
     let selectedConnectionId = raw.selectedConnectionId || connections[0]?.id;
     if (!rawHadPhone) {
       const phone = connections.find(
-        (c) => c.deviceType === 'iphone' || c.deviceType === 'galaxy' || c.deviceType === 'android',
+        (c) =>
+          c.deviceType === 'iphone' || c.deviceType === 'galaxy' || c.deviceType === 'android-phone',
       );
       if (phone) selectedConnectionId = phone.id;
     } else if (!connections.some((c) => c.id === selectedConnectionId)) {

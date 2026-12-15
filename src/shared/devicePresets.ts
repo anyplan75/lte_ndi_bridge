@@ -134,7 +134,7 @@ export function defaultConnections(legacy?: {
   ];
 }
 
-const PHONE_DEVICE_TYPES = new Set<DeviceTypeId>(['iphone', 'galaxy', 'android']);
+const PHONE_DEVICE_TYPES = new Set<DeviceTypeId>(['iphone', 'galaxy', 'android-phone']);
 
 export function migrateConnections(
   raw: unknown,
