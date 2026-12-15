@@ -31,22 +31,31 @@ export function vendorDir(): string {
 /**
  * 바이너리가 실제로 실행되는지 확인.
  * Homebrew ffmpeg를 MAS에 넣으면 파일은 있어도 dyld Team ID로 바로 죽음 → 후보에서 제외.
+ * mediamtx는 `--version`(단축 `-version` 불가).
  */
-function binaryRunnable(binPath: string): boolean {
-  try {
-    const r = spawnSync(binPath, ['-version'], {
-      encoding: 'utf8',
-      timeout: 8000,
-      env: { ...process.env },
-    });
-    if (r.error) return false;
-    if (typeof r.status === 'number' && r.status !== 0) return false;
-    const err = `${r.stderr || ''}${r.stdout || ''}`;
-    if (/Library not loaded|dyld|image not found/i.test(err)) return false;
-    return true;
-  } catch {
-    return false;
+function binaryRunnable(binPath: string, name: string): boolean {
+  const argSets = name === 'mediamtx' ? [['--version'], ['-h']] : [['-version'], ['--version']];
+  for (const args of argSets) {
+    try {
+      const r = spawnSync(binPath, args, {
+        encoding: 'utf8',
+        timeout: 8000,
+        env: { ...process.env },
+      });
+      const err = `${r.stderr || ''}${r.stdout || ''}`;
+      if (/Library not loaded|dyld|image not found/i.test(err)) return false;
+      if (r.error) continue;
+      // mediamtx --version → 0, ffmpeg -version → 0
+      if (typeof r.status === 'number' && r.status === 0) return true;
+      // 일부 바이너리는 help를 stderr에 찍고 non-zero — dyld만 아니면 통과
+      if (err.trim().length > 0 && !/unknown flag|Library not loaded/i.test(err)) {
+        if (name === 'mediamtx' && /MediaMTX|mediamtx/i.test(err)) return true;
+      }
+    } catch {
+      /* try next */
+    }
   }
+  return false;
 }
 
 export function resolveBinary(name: string): string | null {
@@ -89,7 +98,7 @@ export function resolveBinary(name: string): string | null {
     if (!fs.existsSync(c)) continue;
     // ffmpeg/mediamtx는 실행 가능해야 함. 심볼릭·깨진 dylib은 건너뜀.
     if (name === 'ffmpeg' || name === 'mediamtx' || name === 'srt-live-transmit') {
-      if (!binaryRunnable(c)) continue;
+      if (!binaryRunnable(c, name)) continue;
     }
     return c;
   }
