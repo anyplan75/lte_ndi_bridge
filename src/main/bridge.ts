@@ -15,6 +15,7 @@ import {
 import { buildConnectionUrls, buildUrls } from '../shared/urls';
 import { ChannelRunner } from './channelRunner';
 import { LocalRelay } from './localRelay';
+import { preferNdiAdvertiseIp } from './ndiSend';
 import { detectNetwork } from './network';
 
 // electron-store CJS
@@ -273,6 +274,7 @@ export class BridgeController {
     }
 
     this.network = await detectNetwork(DEFAULT_RELAY.host);
+    preferNdiAdvertiseIp(this.network.lanIp);
     this.settings.running = true;
     this.persistSettings();
     await this.restartRunners();

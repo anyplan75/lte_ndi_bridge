@@ -381,6 +381,13 @@ function channelCard(c: BridgeConnection, ch: BridgeSnapshot['channels'][string]
       <div><dt class="text-mute text-xs">FPS</dt><dd class="font-mono">${stats.fps || '—'}</dd></div>
       <div><dt class="text-mute text-xs">비트레이트</dt><dd class="font-mono">${stats.bitrateKbps ? stats.bitrateKbps + ' kbps' : '—'}</dd></div>
     </dl>
+    ${
+      led === 'streaming'
+        ? `<p class="text-[11px] text-mute mt-2">다른 PC: 같은 LAN에서 NDI "${esc(c.ndiName)}" · Tailscale만으로는 안 보임 · 방화벽에서 Bridge 허용</p>`
+        : led === 'reconnecting'
+          ? `<p class="text-[11px] text-mute mt-2">Cam 게시 대기 또는 재연결 중 · NDI 이름은 유지됩니다</p>`
+          : ''
+    }
   </div>`;
 }
 

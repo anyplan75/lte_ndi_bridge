@@ -26,8 +26,8 @@ const NDI_H = 720;
 const NDI_FPS = 30;
 
 /**
- * MediaMTX SRT read → ffmpeg decode → NDI (koffi + Processing.NDI.Lib).
- * ffmpeg에 libndi muxer가 없어도 시스템/vendor NDI DLL로 실제 송출합니다.
+ * MediaMTX SRT/RTMP read → ffmpeg decode → NDI (koffi + Processing.NDI.Lib).
+ * 재연결 시 NDI 송신기는 유지해 다른 PC에서 소스가 사라지지 않게 합니다.
  */
 export class ChannelRunner {
   private srtProc: ChildProcess | null = null;
@@ -41,6 +41,7 @@ export class ChannelRunner {
   private frameBuf = Buffer.alloc(0);
   private lastPathBytes = 0;
   private lastPathBytesAt = 0;
+  private loopGen = 0;
 
   constructor(
     readonly id: ChannelId,
@@ -57,18 +58,21 @@ export class ChannelRunner {
     this.stopping = false;
     this.authFailed = false;
     prependNdiLibDir();
-    this.loop();
+    void this.loop();
   }
 
   stop(): void {
     this.stopping = true;
+    this.loopGen += 1;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    this.killChildren();
+    this.killDecode();
+    this.destroyNdi();
     this.onEvent({ type: 'led', led: 'idle' });
   }
 
-  private killChildren(): void {
+  /** ffmpeg/SRT만 종료. NDI 송신기는 유지(다른 PC discovery 유지). */
+  private killDecode(): void {
     for (const p of [this.ffProc, this.srtProc]) {
       if (!p) continue;
       try {
@@ -79,6 +83,10 @@ export class ChannelRunner {
     }
     this.ffProc = null;
     this.srtProc = null;
+    this.frameBuf = Buffer.alloc(0);
+  }
+
+  private destroyNdi(): void {
     if (this.ndi) {
       try {
         this.ndi.destroy();
@@ -87,42 +95,24 @@ export class ChannelRunner {
       }
       this.ndi = null;
     }
-    this.frameBuf = Buffer.alloc(0);
   }
 
   private scheduleReconnect(ms = 2000): void {
     if (this.stopping || this.authFailed) return;
     this.onEvent({ type: 'led', led: 'reconnecting' });
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.loop(), ms);
+    this.timer = setTimeout(() => void this.loop(), ms);
   }
 
-  private loop(): void {
-    if (this.stopping || this.authFailed) return;
-    this.killChildren();
-
-    const ffmpeg = resolveBinary('ffmpeg');
-    const srtTx = resolveBinary('srt-live-transmit');
-    const readUrl = this.getReadUrl();
-
-    if (!ffmpeg) {
-      this.onEvent({
-        type: 'log',
-        line: `[${this.id}] ffmpeg 없음/실행불가 — vendor에 정적 ffmpeg 필요(Homebrew 링크는 MAS에서 dyld 실패)`,
-      });
-      this.scheduleReconnect(5000);
-      return;
-    }
-
+  private ensureNdi(): boolean {
+    if (this.ndi) return true;
     if (!ndiAvailable()) {
       this.onEvent({
         type: 'log',
-        line: `[${this.id}] NDI DLL 없음 — vendor/.../lib/Processing.NDI.Lib 또는 NDI Runtime 설치 필요`,
+        line: `[${this.id}] NDI DLL 없음 — vendor/.../lib/libndi 또는 NDI Runtime 설치 필요`,
       });
-      this.scheduleReconnect(5000);
-      return;
+      return false;
     }
-
     try {
       this.ndi = new NdiBgraSender({
         name: this.ndiName,
@@ -133,20 +123,103 @@ export class ChannelRunner {
       });
       this.onEvent({
         type: 'log',
-        line: `[${this.id}] NDI 송신 시작 → "${this.ndiName}" (${NDI_W}x${NDI_H}@${NDI_FPS})`,
+        line: `[${this.id}] NDI 송신 시작 → "${this.ndiName}" (${NDI_W}x${NDI_H}@${NDI_FPS}) · 재연결 시 유지`,
       });
+      return true;
     } catch (e) {
       this.onEvent({
         type: 'log',
         line: `[${this.id}] NDI 송신기 실패: ${e instanceof Error ? e.message : String(e)}`,
       });
-      this.scheduleReconnect(3000);
+      return false;
+    }
+  }
+
+  /**
+   * MediaMTX에 게시자가 붙을 때까지 대기.
+   * 스트림 없이 ffmpeg를 띄우면 즉시 종료→재연결 thrashing + NDI 깜빡임.
+   */
+  private async waitForPublisher(pathName: string, gen: number, maxMs = 120_000): Promise<boolean> {
+    if (!pathName) return true;
+    const started = Date.now();
+    let lastLog = 0;
+    while (!this.stopping && !this.authFailed && gen === this.loopGen) {
+      try {
+        const res = await fetch(
+          `http://127.0.0.1:9997/v3/paths/get/${encodeURIComponent(pathName)}`,
+        );
+        if (res.ok) {
+          const data = (await res.json()) as {
+            ready?: boolean;
+            tracks?: unknown[];
+            readers?: unknown[];
+            bytesReceived?: number;
+          };
+          if (data.ready === true || (Array.isArray(data.tracks) && data.tracks.length > 0)) {
+            return true;
+          }
+        }
+      } catch {
+        /* API 대기 */
+      }
+      if (Date.now() - started > maxMs) return false;
+      const now = Date.now();
+      if (now - lastLog > 8000) {
+        lastLog = now;
+        this.onEvent({
+          type: 'log',
+          line: `[${this.id}] MediaMTX path "${pathName}" 게시 대기 중… (Cam GO LIVE 후 NDI 송출)`,
+        });
+        this.onEvent({ type: 'led', led: 'reconnecting' });
+      }
+      await new Promise((r) => setTimeout(r, 800));
+    }
+    return false;
+  }
+
+  private async loop(): Promise<void> {
+    if (this.stopping || this.authFailed) return;
+    const gen = ++this.loopGen;
+    this.killDecode();
+
+    const ffmpeg = resolveBinary('ffmpeg');
+    const srtTx = resolveBinary('srt-live-transmit');
+    const readUrl = this.getReadUrl();
+    const pathName = pathNameFromReadUrl(readUrl);
+
+    if (!ffmpeg) {
+      this.onEvent({
+        type: 'log',
+        line: `[${this.id}] ffmpeg 없음/실행불가 — vendor에 정적 ffmpeg 필요(Homebrew 링크는 MAS에서 dyld 실패)`,
+      });
+      this.scheduleReconnect(5000);
       return;
     }
 
+    if (!this.ensureNdi()) {
+      this.scheduleReconnect(5000);
+      return;
+    }
+
+    // Direct 로컬 RTMP 읽기: 게시자가 있을 때만 ffmpeg 기동
+    if (readUrl.startsWith('rtmp://')) {
+      const ready = await this.waitForPublisher(pathName, gen);
+      if (this.stopping || this.authFailed || gen !== this.loopGen) return;
+      if (!ready) {
+        this.onEvent({
+          type: 'log',
+          line: `[${this.id}] path "${pathName}" 게시 없음 — 재대기`,
+        });
+        this.scheduleReconnect(2000);
+        return;
+      }
+    }
+
+    if (this.stopping || this.authFailed || gen !== this.loopGen) return;
+
     const ffHasSrt = this.ffmpegSupportsSrt(ffmpeg);
-    if (ffHasSrt) {
-      this.spawnFfmpegToNdi(ffmpeg, ['-fflags', 'nobuffer', '-flags', 'low_delay', '-i', readUrl]);
+    if (ffHasSrt || readUrl.startsWith('rtmp://') || readUrl.startsWith('udp://')) {
+      this.spawnFfmpegToNdi(ffmpeg, ['-fflags', 'nobuffer', '-flags', 'low_delay', '-i', readUrl], gen);
       return;
     }
 
@@ -168,22 +241,19 @@ export class ChannelRunner {
       if (/auth|401|reject|forbidden|denied/i.test(line)) this.markAuthFailed(line);
     });
     this.srtProc.on('exit', (code) => {
-      if (this.stopping || this.authFailed) return;
+      if (this.stopping || this.authFailed || gen !== this.loopGen) return;
       this.onEvent({ type: 'log', line: `[${this.id}] srt-live-transmit 종료 code=${code}` });
-      this.killChildren();
+      this.killDecode();
       this.scheduleReconnect(2000);
     });
 
     setTimeout(() => {
-      if (this.stopping || this.authFailed) return;
-      this.spawnFfmpegToNdi(ffmpeg, [
-        '-fflags',
-        'nobuffer',
-        '-flags',
-        'low_delay',
-        '-i',
-        `udp://127.0.0.1:${this.udpPort}`,
-      ]);
+      if (this.stopping || this.authFailed || gen !== this.loopGen) return;
+      this.spawnFfmpegToNdi(
+        ffmpeg,
+        ['-fflags', 'nobuffer', '-flags', 'low_delay', '-i', `udp://127.0.0.1:${this.udpPort}`],
+        gen,
+      );
     }, 400);
   }
 
@@ -200,8 +270,8 @@ export class ChannelRunner {
   }
 
   /** ffmpeg → stdout BGRA raw → NdiBgraSender */
-  private spawnFfmpegToNdi(ffmpeg: string, inputArgs: string[]): void {
-    if (!this.ndi) return;
+  private spawnFfmpegToNdi(ffmpeg: string, inputArgs: string[], gen: number): void {
+    if (!this.ndi || gen !== this.loopGen) return;
     const frameBytes = this.ndi.frameBytes;
     const vf = `fps=${NDI_FPS},scale=${NDI_W}:${NDI_H}:force_original_aspect_ratio=decrease,pad=${NDI_W}:${NDI_H}:(ow-iw)/2:(oh-ih)/2:black,format=bgra`;
 
@@ -238,13 +308,12 @@ export class ChannelRunner {
     const pathName = pathNameFromReadUrl(readUrl);
 
     this.ffProc.stdout?.on('data', (chunk: Buffer) => {
-      if (!this.ndi || this.stopping) return;
+      if (!this.ndi || this.stopping || gen !== this.loopGen) return;
       this.frameBuf = Buffer.concat([this.frameBuf, chunk]);
       while (this.frameBuf.length >= frameBytes) {
         const frame = this.frameBuf.subarray(0, frameBytes);
         this.frameBuf = this.frameBuf.subarray(frameBytes);
         try {
-          // NDI sync send 후에도 안전하게 독립 버퍼로 복사
           this.ndi.sendFrame(Buffer.from(frame));
           frames += 1;
           if (!sawStream) {
@@ -258,7 +327,7 @@ export class ChannelRunner {
             this.onEvent({ type: 'stats', stats: this.stats });
             this.onEvent({
               type: 'log',
-              line: `[${this.id}] NDI 프레임 송출 중 — OBS에서 "${this.ndiName}" 검색`,
+              line: `[${this.id}] NDI 프레임 송출 중 — OBS/다른 PC에서 "${this.ndiName}" (같은 LAN·방화벽 허용)`,
             });
           }
           const now = Date.now();
@@ -303,28 +372,29 @@ export class ChannelRunner {
     });
 
     this.ffProc.on('error', (err) => {
-      if (this.stopping || this.authFailed) return;
+      if (this.stopping || this.authFailed || gen !== this.loopGen) return;
       this.onEvent({
         type: 'log',
         line: `[${this.id}] ffmpeg spawn 오류: ${err.message}`,
       });
-      this.killChildren();
+      this.killDecode();
       this.scheduleReconnect(3000);
     });
 
     this.ffProc.on('exit', (code) => {
-      if (this.stopping || this.authFailed) return;
+      if (this.stopping || this.authFailed || gen !== this.loopGen) return;
       const hint = /Library not loaded|dyld/i.test(stderrBuf)
         ? ' (dyld — 정적 ffmpeg 재배포 필요)'
         : !sawStream
           ? ' (아직 게시 스트림 없음 또는 읽기 실패)'
-          : '';
+          : ' (게시 끊김 — NDI 유지·재연결)';
       this.onEvent({
         type: 'log',
         line: `[${this.id}] ffmpeg 종료 code=${code}${hint}`,
       });
-      this.killChildren();
-      this.scheduleReconnect(sawStream ? 2000 : 1500);
+      this.killDecode();
+      // 게시가 다시 붙을 때까지 짧게 대기 후 재시도 (NDI 송신기는 유지)
+      this.scheduleReconnect(sawStream ? 1500 : 2000);
     });
   }
 
@@ -354,7 +424,8 @@ export class ChannelRunner {
 
   private markAuthFailed(line: string): void {
     this.authFailed = true;
-    this.killChildren();
+    this.killDecode();
+    this.destroyNdi();
     this.onEvent({ type: 'auth_failed', message: line.slice(0, 200) });
     this.onEvent({ type: 'led', led: 'auth_failed' });
   }

@@ -171,3 +171,47 @@ export function prependNdiLibDir(): void {
     process.env[key] = dir + path.delimiter + cur;
   }
 }
+
+/**
+ * 다중 NIC(LAN+Tailscale+Hyper-V)에서 NDI mDNS가 잘못된 인터페이스로
+ * 광고되지 않도록 LAN IP를 NDI 설정에 힌트로 남깁니다.
+ * (다른 PC는 같은 Wi‑Fi/유선 LAN이어야 discovery가 됩니다. Tailscale만으로는 mDNS 불가.)
+ */
+export function preferNdiAdvertiseIp(lanIp: string | null | undefined): void {
+  if (!lanIp || !/^\d+\.\d+\.\d+\.\d+$/.test(lanIp)) return;
+  try {
+    process.env.NDI_EXTRA_IPS = lanIp;
+    const home = process.env.HOME || process.env.USERPROFILE;
+    if (!home) return;
+    const dir = path.join(home, 'Library', 'Application Support', 'NDI');
+    // Windows: %APPDATA%\NDI — 맥만 Library 경로
+    const cfgDir =
+      process.platform === 'darwin'
+        ? dir
+        : path.join(process.env.APPDATA || home, 'NDI');
+    fs.mkdirSync(cfgDir, { recursive: true });
+    const cfgPath = path.join(cfgDir, 'ndi-config.v1.json');
+    let existing: Record<string, unknown> = {};
+    if (fs.existsSync(cfgPath)) {
+      try {
+        existing = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
+      } catch {
+        existing = {};
+      }
+    }
+    const ndi = (existing.ndi && typeof existing.ndi === 'object' ? existing.ndi : {}) as Record<
+      string,
+      unknown
+    >;
+    const networks = (ndi.networks && typeof ndi.networks === 'object' ? ndi.networks : {}) as Record<
+      string,
+      unknown
+    >;
+    networks.ips = lanIp;
+    ndi.networks = networks;
+    existing.ndi = ndi;
+    fs.writeFileSync(cfgPath, JSON.stringify(existing, null, 2), 'utf8');
+  } catch (e) {
+    console.warn('[ndi] prefer advertise IP failed', e);
+  }
+}
