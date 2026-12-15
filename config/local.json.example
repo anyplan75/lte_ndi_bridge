@@ -1,0 +1,8 @@
+{
+  "publicIp": "YOUR_ORACLE_PUBLIC_IP",
+  "tailscaleIp": "100.x.x.x",
+  "defaultRelayHost": "YOUR_ORACLE_PUBLIC_IP",
+  "srtPort": 8890,
+  "rtmpPort": 1935,
+  "notes": "이 파일은 예시입니다. 실제 값은 secrets/ 또는 앱 electron-store에 둡니다."
+}
