@@ -3,6 +3,17 @@ import type { ChannelId, ChannelLed, ChannelStats, LatencyMs } from '../shared/t
 import { resolveBinary } from './paths';
 import { NdiBgraSender, ndiAvailable, prependNdiLibDir } from './ndiSend';
 
+/** rtmp://127.0.0.1:1935/iphone → iphone */
+function pathNameFromReadUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.pathname.replace(/^\/+/, '').replace(/\/+$/, '');
+  } catch {
+    const m = url.match(/:\d+\/(.+?)(?:\?|$)/);
+    return m?.[1]?.replace(/\/+$/, '') || '';
+  }
+}
+
 export type RunnerEvent =
   | { type: 'led'; led: ChannelLed }
   | { type: 'stats'; stats: ChannelStats }
@@ -28,6 +39,8 @@ export class ChannelRunner {
   private udpPort: number;
   private stats: ChannelStats = { resolution: '—', fps: 0, bitrateKbps: 0 };
   private frameBuf = Buffer.alloc(0);
+  private lastPathBytes = 0;
+  private lastPathBytesAt = 0;
 
   constructor(
     readonly id: ChannelId,
@@ -93,8 +106,11 @@ export class ChannelRunner {
     const readUrl = this.getReadUrl();
 
     if (!ffmpeg) {
-      this.onEvent({ type: 'log', line: `[${this.id}] ffmpeg 없음 — vendor/win32/bin/ffmpeg.exe 필요` });
-      this.scheduleReconnect(3000);
+      this.onEvent({
+        type: 'log',
+        line: `[${this.id}] ffmpeg 없음/실행불가 — vendor에 정적 ffmpeg 필요(Homebrew 링크는 MAS에서 dyld 실패)`,
+      });
+      this.scheduleReconnect(5000);
       return;
     }
 
@@ -209,10 +225,17 @@ export class ChannelRunner {
       env: { ...process.env },
     });
     this.onEvent({ type: 'led', led: 'reconnecting' });
+    this.onEvent({
+      type: 'log',
+      line: `[${this.id}] ffmpeg 읽기 시작 ← ${inputArgs[inputArgs.length - 1] || '?'}`,
+    });
 
     let sawStream = false;
     let frames = 0;
     let lastStat = Date.now();
+    let stderrBuf = '';
+    const readUrl = inputArgs[inputArgs.length - 1] || '';
+    const pathName = pathNameFromReadUrl(readUrl);
 
     this.ffProc.stdout?.on('data', (chunk: Buffer) => {
       if (!this.ndi || this.stopping) return;
@@ -230,7 +253,7 @@ export class ChannelRunner {
             this.stats = {
               resolution: `${NDI_W}x${NDI_H}`,
               fps: NDI_FPS,
-              bitrateKbps: 0,
+              bitrateKbps: this.stats.bitrateKbps || 0,
             };
             this.onEvent({ type: 'stats', stats: this.stats });
             this.onEvent({
@@ -240,11 +263,13 @@ export class ChannelRunner {
           }
           const now = Date.now();
           if (now - lastStat >= 2000) {
-            const fps = Math.round((frames * 1000) / (now - lastStat));
+            const elapsed = Math.max(1, now - lastStat);
+            const fps = Math.round((frames * 1000) / elapsed);
             frames = 0;
             lastStat = now;
             this.stats = { ...this.stats, fps };
             this.onEvent({ type: 'stats', stats: this.stats });
+            void this.refreshBitrateFromMediamtx(pathName);
           }
         } catch (e) {
           this.onEvent({
@@ -257,24 +282,74 @@ export class ChannelRunner {
 
     this.ffProc.stderr?.on('data', (buf: Buffer) => {
       const text = buf.toString();
+      stderrBuf = (stderrBuf + text).slice(-4000);
       for (const line of text.split(/\r?\n/)) {
         if (!line.trim()) continue;
         if (/401|Unauthorized|authentication failed|auth/i.test(line)) {
           this.markAuthFailed(line);
           return;
         }
-        if (/error|failed|invalid/i.test(line)) {
+        if (/Library not loaded|dyld|image not found/i.test(line)) {
+          this.onEvent({
+            type: 'log',
+            line: `[${this.id}] ffmpeg dyld 실패 — 정적 vendor ffmpeg 필요: ${line.slice(0, 180)}`,
+          });
+          return;
+        }
+        if (/error|failed|invalid|Input\/output|Server error|No such/i.test(line)) {
           this.onEvent({ type: 'log', line: `[${this.id}] ffmpeg: ${line.slice(0, 200)}` });
         }
       }
     });
 
+    this.ffProc.on('error', (err) => {
+      if (this.stopping || this.authFailed) return;
+      this.onEvent({
+        type: 'log',
+        line: `[${this.id}] ffmpeg spawn 오류: ${err.message}`,
+      });
+      this.killChildren();
+      this.scheduleReconnect(3000);
+    });
+
     this.ffProc.on('exit', (code) => {
       if (this.stopping || this.authFailed) return;
-      this.onEvent({ type: 'log', line: `[${this.id}] ffmpeg 종료 code=${code}` });
+      const hint = /Library not loaded|dyld/i.test(stderrBuf)
+        ? ' (dyld — 정적 ffmpeg 재배포 필요)'
+        : !sawStream
+          ? ' (아직 게시 스트림 없음 또는 읽기 실패)'
+          : '';
+      this.onEvent({
+        type: 'log',
+        line: `[${this.id}] ffmpeg 종료 code=${code}${hint}`,
+      });
       this.killChildren();
-      this.scheduleReconnect(2000);
+      this.scheduleReconnect(sawStream ? 2000 : 1500);
     });
+  }
+
+  /** MediaMTX API로 게시 수신 비트레이트(kbps) 갱신 */
+  private async refreshBitrateFromMediamtx(pathName: string): Promise<void> {
+    if (!pathName || this.stopping) return;
+    try {
+      const res = await fetch(`http://127.0.0.1:9997/v3/paths/get/${encodeURIComponent(pathName)}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as { bytesReceived?: number; inboundBytes?: number };
+      const bytes = Number(data.bytesReceived ?? data.inboundBytes ?? 0);
+      const now = Date.now();
+      if (this.lastPathBytesAt > 0 && bytes >= this.lastPathBytes) {
+        const elapsed = Math.max(1, now - this.lastPathBytesAt);
+        const bitrateKbps = Math.round(((bytes - this.lastPathBytes) * 8) / elapsed);
+        if (bitrateKbps >= 0) {
+          this.stats = { ...this.stats, bitrateKbps };
+          this.onEvent({ type: 'stats', stats: this.stats });
+        }
+      }
+      this.lastPathBytes = bytes;
+      this.lastPathBytesAt = now;
+    } catch {
+      /* API 없거나 경로 대기 중 */
+    }
   }
 
   private markAuthFailed(line: string): void {

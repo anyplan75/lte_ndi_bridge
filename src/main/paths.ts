@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { spawnSync } from 'child_process';
 import { app } from 'electron';
 
 /** 소스 트리에서 실행 중인지 (vendor·relay 경로용). 패키지되지 않은 electron . 포함. */
@@ -25,6 +26,27 @@ export function vendorDir(): string {
   const plat = process.platform === 'win32' ? 'win32' : 'darwin';
   if (isDev()) return path.join(projectRoot(), 'vendor', plat);
   return path.join(process.resourcesPath, 'vendor');
+}
+
+/**
+ * 바이너리가 실제로 실행되는지 확인.
+ * Homebrew ffmpeg를 MAS에 넣으면 파일은 있어도 dyld Team ID로 바로 죽음 → 후보에서 제외.
+ */
+function binaryRunnable(binPath: string): boolean {
+  try {
+    const r = spawnSync(binPath, ['-version'], {
+      encoding: 'utf8',
+      timeout: 8000,
+      env: { ...process.env },
+    });
+    if (r.error) return false;
+    if (typeof r.status === 'number' && r.status !== 0) return false;
+    const err = `${r.stderr || ''}${r.stdout || ''}`;
+    if (/Library not loaded|dyld|image not found/i.test(err)) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function resolveBinary(name: string): string | null {
@@ -53,6 +75,7 @@ export function resolveBinary(name: string): string | null {
       );
     }
   } else if (process.platform === 'darwin') {
+    // Homebrew는 개발 실행용 폴백. MAS 패키지 vendor가 우선(위 후보).
     candidates.push(`/opt/homebrew/bin/${name}`);
     candidates.push(`/usr/local/bin/${name}`);
     const home = process.env.HOME;
@@ -63,7 +86,12 @@ export function resolveBinary(name: string): string | null {
     }
   }
   for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
+    if (!fs.existsSync(c)) continue;
+    // ffmpeg/mediamtx는 실행 가능해야 함. 심볼릭·깨진 dylib은 건너뜀.
+    if (name === 'ffmpeg' || name === 'mediamtx' || name === 'srt-live-transmit') {
+      if (!binaryRunnable(c)) continue;
+    }
+    return c;
   }
   return null;
 }
