@@ -17,7 +17,11 @@ IDENT_INST="3rd Party Mac Developer Installer: JUN CHO (ZJYZ656BL8)"
 TEAM="ZJYZ656BL8"
 BUNDLE="com.anyplan.lte-ndi-bridge"
 PKG="$ROOT/release/LTE-NDI-Bridge-0.1.0-mas-arm64.pkg"
-BUILD_VERSION="${BUILD_VERSION:-3}"
+BUILD_VERSION="${BUILD_VERSION:-}"
+if [[ -z "$BUILD_VERSION" ]]; then
+  BUILD_VERSION=$(node -p "require('./package.json').build.buildVersion" 2>/dev/null || true)
+fi
+BUILD_VERSION="${BUILD_VERSION:-16}"
 
 redact() {
   python3 -c 'import sys,re
