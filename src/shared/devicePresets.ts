@@ -122,16 +122,19 @@ export function connectionFromPreset(
   };
 }
 
-/** 구버전 ndiLiveu/ndiVidiu → 기본 2연결 시드 */
+/** 기본 시드: Cam Sender Direct(iPhone RTMP)를 맨 앞 · LiveU/VidiU 유지 */
 export function defaultConnections(legacy?: {
   ndiLiveu?: string;
   ndiVidiu?: string;
 }): BridgeConnection[] {
   return [
+    connectionFromPreset('iphone'),
     connectionFromPreset('liveu', { ndiName: legacy?.ndiLiveu || 'LIVEU-IN' }),
     connectionFromPreset('vidiu-go', { ndiName: legacy?.ndiVidiu || 'VIDIU-IN' }),
   ];
 }
+
+const PHONE_DEVICE_TYPES = new Set<DeviceTypeId>(['iphone', 'galaxy', 'android']);
 
 export function migrateConnections(
   raw: unknown,
@@ -165,7 +168,14 @@ export function migrateConnections(
         fps: typeof o.fps === 'number' ? o.fps : preset.fps,
       });
     }
-    if (out.length > 0) return out;
+    if (out.length > 0) {
+      // 기존 저장에 폰 연결이 없으면 iPhone RTMP를 앞에 넣어 Cam Direct QR이 바로 맞게 함
+      const hasPhone = out.some((c) => PHONE_DEVICE_TYPES.has(c.deviceType));
+      if (!hasPhone) {
+        return [connectionFromPreset('iphone'), ...out];
+      }
+      return out;
+    }
   }
   return defaultConnections(legacy);
 }

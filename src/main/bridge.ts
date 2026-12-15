@@ -67,15 +67,31 @@ export class BridgeController {
       ndiLiveu?: string;
       ndiVidiu?: string;
     };
+    const rawList = Array.isArray(raw.connections) ? raw.connections : [];
+    const rawHadPhone = rawList.some((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const t = (item as { deviceType?: string }).deviceType;
+      return t === 'iphone' || t === 'galaxy' || t === 'android';
+    });
     const connections = migrateConnections(raw.connections, {
       ndiLiveu: raw.ndiLiveu,
       ndiVidiu: raw.ndiVidiu,
     });
+    // 기존 저장에 폰이 없었으면(방금 iPhone 주입) Cam Direct QR이 바로 뜨도록 선택
+    let selectedConnectionId = raw.selectedConnectionId || connections[0]?.id;
+    if (!rawHadPhone) {
+      const phone = connections.find(
+        (c) => c.deviceType === 'iphone' || c.deviceType === 'galaxy' || c.deviceType === 'android',
+      );
+      if (phone) selectedConnectionId = phone.id;
+    } else if (!connections.some((c) => c.id === selectedConnectionId)) {
+      selectedConnectionId = connections[0]?.id;
+    }
     this.settings = {
       ...DEFAULT_SETTINGS,
       ...raw,
       connections,
-      selectedConnectionId: raw.selectedConnectionId || connections[0]?.id,
+      selectedConnectionId,
       running: false,
     };
     delete (this.settings as { ndiLiveu?: string }).ndiLiveu;

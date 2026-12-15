@@ -111,8 +111,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customRtmpPort: 1935,
   connections: defaultConnections(),
   directAdvertise: 'auto',
-  lastCompanyId: 'liveu',
-  lastDeviceTypeId: 'liveu',
+  lastCompanyId: 'apple',
+  lastDeviceTypeId: 'iphone',
 };
 
 /** QR에 넣을 추가 설정(electron-store에 병합 가능) */
