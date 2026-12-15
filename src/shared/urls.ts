@@ -1,3 +1,6 @@
+/**
+ * Copyright (c) 2026 anyplan75. All rights reserved.
+ */
 import type { BridgeConnection } from './devicePresets';
 import type { AppSettings, ConnectionUrls, LatencyMs, NetworkHints, PublishUrls } from './types';
 import { DEFAULT_RELAY } from './types';
@@ -17,7 +20,12 @@ export function resolveRelayHost(settings: AppSettings): { host: string; srtPort
     };
   }
   if (settings.mode === 'relay-default') {
-    return { host: DEFAULT_RELAY.host, srtPort: DEFAULT_RELAY.srtPort, rtmpPort: DEFAULT_RELAY.rtmpPort };
+    const host = (settings.cachedRelayHost || DEFAULT_RELAY.host || '').trim();
+    return {
+      host: host || '127.0.0.1',
+      srtPort: settings.cachedRelaySrtPort || DEFAULT_RELAY.srtPort,
+      rtmpPort: settings.cachedRelayRtmpPort || DEFAULT_RELAY.rtmpPort,
+    };
   }
   return { host: '127.0.0.1', srtPort: 8890, rtmpPort: 1935 };
 }
@@ -56,7 +64,6 @@ export function buildConnectionUrls(
       label: conn.label,
       protocol: conn.protocol,
       publishUrl,
-      // Direct NDI 디코드: 프로토콜과 무관하게 로컬 RTMP 읽기(ffmpeg 단순화)
       localReadUrl: `rtmp://127.0.0.1:1935/${conn.path}`,
       readSrtUrl: `srt://127.0.0.1:8890?streamid=${srtStreamId('read', conn.path)}&latency=${latency}&mode=caller`,
     };
@@ -66,6 +73,7 @@ export function buildConnectionUrls(
   const tenant = settings.tenantId.trim() || 'TENANT';
   const pass = settings.token || 'TOKEN';
   const pathName = relayPath(settings, conn);
+  // 브리지 내부 NDI 읽기용 — 로컬 암호화 저장소의 토큰 사용(QR에는 넣지 않음)
   const publishUrl =
     conn.protocol === 'srt'
       ? `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('publish', pathName, tenant, pass))}&latency=${latency}`

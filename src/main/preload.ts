@@ -1,3 +1,6 @@
+/**
+ * Copyright (c) 2026 anyplan75. All rights reserved.
+ */
 import { contextBridge, ipcRenderer } from 'electron';
 import type { BridgeConnection, DeviceTypeId } from '../shared/devicePresets';
 import type { AppSettings, BridgeSnapshot } from '../shared/types';
@@ -18,6 +21,10 @@ contextBridge.exposeInMainWorld('lteBridge', {
     ipcRenderer.invoke('bridge:removeConnection', id),
   selectConnection: (id: string): Promise<BridgeSnapshot> =>
     ipcRenderer.invoke('bridge:selectConnection', id),
+  mintQrTicket: (
+    connectionId: string,
+  ): Promise<{ ticketId: string; redeemBaseUrl: string; expiresAtMs: number } | null> =>
+    ipcRenderer.invoke('bridge:mintQrTicket', connectionId),
   onUpdate: (cb: (s: BridgeSnapshot) => void): (() => void) => {
     const listener = (_: Electron.IpcRendererEvent, snap: BridgeSnapshot) => cb(snap);
     ipcRenderer.on('bridge:update', listener);

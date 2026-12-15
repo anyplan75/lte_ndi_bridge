@@ -28,6 +28,9 @@ declare global {
       updateConnection: (id: string, patch: Partial<BridgeConnection>) => Promise<BridgeSnapshot>;
       removeConnection: (id: string) => Promise<BridgeSnapshot>;
       selectConnection: (id: string) => Promise<BridgeSnapshot>;
+      mintQrTicket: (
+        connectionId: string,
+      ) => Promise<{ ticketId: string; redeemBaseUrl: string; expiresAtMs: number } | null>;
       onUpdate: (cb: (s: BridgeSnapshot) => void) => () => void;
       copyText: (text: string) => Promise<void>;
     };
@@ -83,6 +86,11 @@ async function refreshQr(): Promise<void> {
     return;
   }
   const product = getProduct(conn.deviceType);
+  let relayTicket: { ticketId: string; redeemBaseUrl: string; expiresAtMs: number } | undefined;
+  if (snap.settings.mode !== 'direct') {
+    const t = await window.lteBridge.mintQrTicket(conn.id);
+    if (t) relayTicket = t;
+  }
   const payload = buildConnectQrForConnection({
     settings: snap.settings,
     network: snap.network,
@@ -91,6 +99,7 @@ async function refreshQr(): Promise<void> {
     customHost: qrCustomHost,
     recommendedBitrateKbps:
       conn.recommendedBitrateKbps ?? product.bridgeDefaults.recommendedBitrateKbps,
+    relayTicket,
   });
   qrJson = qrToJson(payload);
   try {

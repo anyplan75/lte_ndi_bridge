@@ -1,6 +1,6 @@
 /**
- * LTE-Cam-Sender ↔ LTE-NDI-Bridge 공유 QR JSON 스키마 (v1 + 선택 필드)
- * deviceType / deviceLabel / ndiName 은 v1 호환 확장(구 센더는 무시).
+ * Copyright (c) 2026 anyplan75. All rights reserved.
+ * LTE-Cam-Sender ↔ LTE-NDI-Bridge 공유 QR JSON 스키마 (v1 + 티켓·기기 확장)
  */
 import type { BridgeConnection, DeviceTypeId, StreamProtocol } from './devicePresets';
 import { getPreset } from './devicePresets';
@@ -32,11 +32,14 @@ export interface LteConnectQrV1 {
     custom?: string | null;
   };
   note?: string;
-  /** 유니버설 기기 확장 */
   deviceType?: DeviceTypeId;
   deviceLabel?: string;
   ndiName?: string;
   connectionId?: string;
+  /** Relay: 장기 토큰 대신 단기 티켓 (GO LIVE 시 redeem) */
+  ticketId?: string;
+  redeemBaseUrl?: string;
+  ticketExpiresAtMs?: number;
 }
 
 export type QrHostChoice = 'lan' | 'tailscale' | 'custom';
@@ -72,6 +75,12 @@ export function buildConnectQrForConnection(opts: {
   hostChoice?: QrHostChoice;
   customHost?: string;
   recommendedBitrateKbps?: number;
+  /** Relay 티켓(없으면 레거시 경고 모드 — 토큰을 QR에 넣지 않고 안내만) */
+  relayTicket?: {
+    ticketId: string;
+    redeemBaseUrl: string;
+    expiresAtMs: number;
+  };
 }): LteConnectQrV1 {
   const { settings, network, connection: conn } = opts;
   const preset = getPreset(conn.deviceType);
@@ -135,15 +144,13 @@ export function buildConnectQrForConnection(opts: {
     };
   }
 
-  // Relay
+  // Relay — 장기 토큰을 QR/URL에 넣지 않음. 티켓으로 교환.
   const { host, srtPort, rtmpPort } = resolveRelayHost(settings);
   const tenant = settings.tenantId.trim() || 'TENANT';
-  const token = settings.token || 'TOKEN';
   const pathName = `live/${tenant}/${conn.path}`;
+  const ticket = opts.relayTicket;
 
   if (conn.protocol === 'srt') {
-    const streamid = srtStreamId('publish', pathName, tenant, token);
-    const srtUrl = `srt://${host}:${srtPort}?streamid=${encodeURIComponent(streamid)}&latency=${latencyMs}`;
     return {
       v: 1,
       app: QR_APP_ID,
@@ -151,20 +158,22 @@ export function buildConnectQrForConnection(opts: {
       protocol: 'srt',
       host,
       port: srtPort,
-      streamid,
       path: pathName,
-      srtUrl,
       latencyMs,
       recommendedBitrateKbps: bitrate,
       deviceType: conn.deviceType,
       deviceLabel: conn.label,
       ndiName: conn.ndiName,
       connectionId: conn.id,
-      note: `${conn.label} · Relay SRT. 테넌트·토큰이 QR에 포함됩니다.`,
+      ticketId: ticket?.ticketId,
+      redeemBaseUrl: ticket?.redeemBaseUrl,
+      ticketExpiresAtMs: ticket?.expiresAtMs,
+      note: ticket
+        ? `${conn.label} · Relay SRT(티켓). GO LIVE 시 자격 증명 교환. 토큰은 QR에 없음.`
+        : `${conn.label} · Relay SRT. 티켓 발급 실패 — 브리지 보호 API를 켜고 다시 생성하세요.`,
     };
   }
 
-  const rtmpUrl = `rtmp://${host}:${rtmpPort}/${pathName}?user=${encodeURIComponent(tenant)}&pass=${encodeURIComponent(token)}`;
   return {
     v: 1,
     app: QR_APP_ID,
@@ -173,14 +182,18 @@ export function buildConnectQrForConnection(opts: {
     host,
     port: rtmpPort,
     path: pathName,
-    rtmpUrl,
     latencyMs,
     recommendedBitrateKbps: bitrate,
     deviceType: conn.deviceType,
     deviceLabel: conn.label,
     ndiName: conn.ndiName,
     connectionId: conn.id,
-    note: `${conn.label} · Relay RTMP. 테넌트·토큰이 QR에 포함됩니다.`,
+    ticketId: ticket?.ticketId,
+    redeemBaseUrl: ticket?.redeemBaseUrl,
+    ticketExpiresAtMs: ticket?.expiresAtMs,
+    note: ticket
+      ? `${conn.label} · Relay RTMP(티켓). GO LIVE 시 자격 증명 교환. 토큰은 QR에 없음.`
+      : `${conn.label} · Relay RTMP. 티켓 발급 실패 — 브리지 보호 API를 켜고 다시 생성하세요.`,
   };
 }
 

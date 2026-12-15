@@ -8,9 +8,10 @@
   "private": true,
   "scripts": {
     "dev": "tsc -p tsconfig.main.json && concurrently -k \"tsc -p tsconfig.main.json -w\" \"vite\" \"wait-on tcp:5173 && LTE_NDI_VITE=1 electron .\"",
-    "build:main": "tsc -p tsconfig.main.json",
+    "build:main": "tsc -p tsconfig.main.json && node scripts/strip-sourcemaps.js",
     "build:renderer": "vite build",
     "build": "npm run build:main && npm run build:renderer",
+    "api:protection": "node api/server.mjs",
     "start": "npm run build && electron .",
     "pack:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir && node scripts/copy-exe-mac.js",
     "pack:mac-dmg": "npm run build && electron-builder --mac dmg --x64 --arm64",
@@ -46,9 +47,14 @@
       "buildResources": "assets"
     },
     "files": [
-      "out/**/*",
+      "out/main/**/*.js",
+      "out/shared/**/*.js",
+      "out/renderer/**/*",
+      "!out/**/*.map",
       "relay/mediamtx.direct.yml",
       "package.json",
+      "NOTICE",
+      "THIRD_PARTY_LICENSES.md",
       "node_modules/koffi/**",
       "node_modules/@koromix/**"
     ],
