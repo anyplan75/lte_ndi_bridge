@@ -114,6 +114,16 @@ function render(): void {
   const topMode = modeOf(st);
   const conn = selectedConn();
   const connUrls = conn ? urls.connections.find((u) => u.connectionId === conn.id) : null;
+  // 게시 URL 표시는 QR과 동일 호스트(LAN/Tailscale/직접입력) — 카드·Cam 스캔이 어긋나지 않게
+  let displayPublishUrl = connUrls?.publishUrl || '';
+  try {
+    if (qrJson) {
+      const j = JSON.parse(qrJson) as { rtmpUrl?: string; srtUrl?: string };
+      displayPublishUrl = j.rtmpUrl || j.srtUrl || displayPublishUrl;
+    }
+  } catch {
+    /* ignore */
+  }
 
   root.innerHTML = `
   <header class="flex items-end justify-between gap-4 mb-6">
@@ -221,9 +231,9 @@ function render(): void {
       <p class="text-xs text-mute leading-relaxed">선택 연결의 프로토콜·경로·권장 비트레이트가 QR에 포함됩니다. Cam Sender 스캔 시 프로필·품질 기본값으로 저장됩니다. 하드웨어 세팅은 왼쪽「세팅 안내」를 보세요.</p>
       <button id="btn-copy-qr" class="w-full px-3 py-2 rounded border border-white/10 hover:border-accent/40 text-sm">QR JSON 복사</button>
       ${
-        connUrls
+        displayPublishUrl
           ? `<button id="btn-copy-pub" class="w-full text-left px-3 py-2 rounded border border-white/10 hover:border-accent/40 text-xs font-mono break-all">
-        게시 URL<br/><span class="text-mute">${esc(connUrls.publishUrl)}</span>
+        게시 URL<br/><span class="text-mute">${esc(displayPublishUrl)}</span>
       </button>`
           : ''
       }
@@ -571,10 +581,22 @@ function bind(): void {
   });
 
   document.getElementById('btn-copy-pub')?.addEventListener('click', async () => {
-    const c = selectedConn();
-    const u = c && snap?.urls.connections.find((x) => x.connectionId === c.id);
-    if (!u) return;
-    await window.lteBridge.copyText(u.publishUrl);
+    let url = '';
+    try {
+      if (qrJson) {
+        const j = JSON.parse(qrJson) as { rtmpUrl?: string; srtUrl?: string };
+        url = j.rtmpUrl || j.srtUrl || '';
+      }
+    } catch {
+      /* ignore */
+    }
+    if (!url) {
+      const c = selectedConn();
+      const u = c && snap?.urls.connections.find((x) => x.connectionId === c.id);
+      url = u?.publishUrl || '';
+    }
+    if (!url) return;
+    await window.lteBridge.copyText(url);
     copyFlash = '게시 URL 복사됨';
     render();
     setTimeout(() => {

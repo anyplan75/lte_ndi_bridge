@@ -13,7 +13,8 @@ function isPrivateLan(ip: string): boolean {
   );
 }
 
-function isTailscale(ip: string): boolean {
+/** Tailscale / CGNAT / 일부 셀룰러 — LAN QR에 넣으면 아이폰이 못 닿는 경우가 많음 */
+function isTailscaleOrCgnat(ip: string): boolean {
   return ip.startsWith('100.');
 }
 
@@ -32,8 +33,31 @@ function isVirtualIface(name: string): boolean {
     n.includes('br-') ||
     n.includes('utun') ||
     n.includes('awdl') ||
-    n.includes('llw')
+    n.includes('llw') ||
+    n.includes('ap1') ||
+    n === 'bridge0' ||
+    n.startsWith('bridge')
   );
+}
+
+/** macOS: networksetup 으로 Wi‑Fi 디바이스명 (보통 en0 맥북 / en1 맥미니) */
+async function wifiIfaceNames(): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (process.platform !== 'darwin') return out;
+  try {
+    const { stdout } = await execFileAsync('networksetup', ['-listallhardwareports'], {
+      timeout: 2000,
+    });
+    const blocks = stdout.split(/\n\n+/);
+    for (const block of blocks) {
+      if (!/Hardware Port:\s*Wi-?Fi/i.test(block)) continue;
+      const m = block.match(/Device:\s*(\S+)/i);
+      if (m?.[1]) out.add(m[1].toLowerCase());
+    }
+  } catch {
+    /* ignore */
+  }
+  return out;
 }
 
 /** macOS/Linux: 기본 게이트웨이 인터페이스 (아이폰이 쓰는 실제 출구) */
@@ -54,7 +78,6 @@ async function defaultRouteIface(): Promise<string | null> {
       return m?.[1] ?? null;
     }
     if (process.platform === 'win32') {
-      // Get-NetRoute 대신 route print 의 0.0.0.0 첫 행 — 복잡하므로 생략(점수만 사용)
       return null;
     }
   } catch {
@@ -64,30 +87,33 @@ async function defaultRouteIface(): Promise<string | null> {
 }
 
 /**
- * LAN 광고용 점수. 192.168 > 10.x > 기타 사설 > 172.16–31(가상망에 자주 씀).
- * 가상 인터페이스는 크게 감점. 기본 라우트·en0 가산.
+ * LAN 광고용 점수.
+ * 우선: 기본 라우트 · Wi‑Fi · 192.168.
+ * 감점: 가상망 · Hyper-V 172.31 · Thunderbolt/브릿지 · 100.x 는 LAN 후보에서 제외.
  */
 function scoreLanCandidate(
   ip: string,
   ifaceName: string,
-  defaultIface: string | null
+  defaultIface: string | null,
+  wifiIfaces: Set<string>
 ): number {
   let score = 0;
   if (ip.startsWith('192.168.')) score += 100;
   else if (ip.startsWith('10.')) score += 70;
-  else if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) score += 15;
-  else score += 40;
+  else if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) score += 40; // 실제 Wi‑Fi일 수 있음(맥북 172.30 등)
+  else score += 20;
 
-  if (isVirtualIface(ifaceName)) score -= 80;
-  // Windows Default Switch / 내부망
-  if (/^172\.31\./.test(ip)) score -= 40;
-  if (/^172\.1[6-9]\.|^172\.2\d\./.test(ip) && isVirtualIface(ifaceName)) score -= 20;
+  if (isVirtualIface(ifaceName)) score -= 100;
+  // Windows Default Switch
+  if (/^172\.31\./.test(ip)) score -= 60;
 
   const lower = ifaceName.toLowerCase();
-  if (defaultIface && lower === defaultIface.toLowerCase()) score += 50;
-  // Mac mini: 유선 en0 를 Wi‑Fi en1 보다 살짝 선호 (둘 다 192.168일 때)
-  if (lower === 'en0') score += 8;
-  if (lower === 'eth0') score += 8;
+  if (defaultIface && lower === defaultIface.toLowerCase()) score += 80;
+  if (wifiIfaces.has(lower)) score += 70;
+
+  // Thunderbolt / 도킹 이더넷은 Wi‑Fi·기본라우트보다 낮게
+  if (/^en(2|3|8|9|1[0-9])$/.test(lower) && !wifiIfaces.has(lower)) score -= 15;
+  if (lower === 'eth0' && !wifiIfaces.has(lower)) score += 5;
 
   return score;
 }
@@ -96,15 +122,16 @@ export async function detectNetwork(publicIpHint: string | null): Promise<Networ
   const ifaces = os.networkInterfaces();
   let tailscaleIp: string | null = null;
   const defaultIface = await defaultRouteIface();
+  const wifiIfaces = await wifiIfaceNames();
   const lanCandidates: { ip: string; name: string; score: number }[] = [];
 
   for (const [name, list] of Object.entries(ifaces)) {
     if (!list) continue;
     for (const n of list) {
-      // Node 18+: family may be number 4
       const v4 = n.family === 'IPv4' || (n.family as unknown) === 4;
       if (!v4 || n.internal) continue;
-      if (isTailscale(n.address)) {
+      // 100.x 는 LAN 이 아님 — Tailscale/CGNAT 전용 (QR LAN에 넣지 않음)
+      if (isTailscaleOrCgnat(n.address)) {
         tailscaleIp = tailscaleIp || n.address;
         continue;
       }
@@ -112,7 +139,7 @@ export async function detectNetwork(publicIpHint: string | null): Promise<Networ
         lanCandidates.push({
           ip: n.address,
           name,
-          score: scoreLanCandidate(n.address, name, defaultIface),
+          score: scoreLanCandidate(n.address, name, defaultIface, wifiIfaces),
         });
       }
     }
@@ -125,7 +152,7 @@ export async function detectNetwork(publicIpHint: string | null): Promise<Networ
     try {
       const { stdout } = await execFileAsync('tailscale', ['ip', '-4'], { timeout: 2000 });
       const ip = stdout.trim().split(/\s+/)[0];
-      if (ip && isTailscale(ip)) tailscaleIp = ip;
+      if (ip && isTailscaleOrCgnat(ip)) tailscaleIp = ip;
     } catch {
       /* Tailscale 없음 */
     }
