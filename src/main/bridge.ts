@@ -1,3 +1,6 @@
+/**
+ * Copyright (c) 2026 anyplan75. All rights reserved.
+ */
 import {
   companyIdForDevice,
   connectionFromPreset,
@@ -12,10 +15,21 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_RELAY,
 } from '../shared/types';
-import { buildConnectionUrls, buildUrls } from '../shared/urls';
+import { buildConnectionUrls, buildUrls, resolveRelayHost } from '../shared/urls';
+import { mintRelayTicket } from '../shared/relayTicket';
+import { PROTECTION_API_DEFAULT_PORT } from '../shared/apiTypes';
 import { ChannelRunner } from './channelRunner';
 import { LocalRelay } from './localRelay';
 import { detectNetwork } from './network';
+import { getStoreEncryptionKey } from './secureStore';
+import { ProtectionApiServer } from './protectionApiServer';
+import {
+  fetchRemoteRelayEndpoints,
+  resolveRelayEndpointInfo,
+  saveCachedRelay,
+} from './relayEndpoints';
+import { syncCatalogFromApi } from './catalogSync';
+import { projectRoot } from './paths';
 
 // electron-store CJS
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -56,12 +70,25 @@ export class BridgeController {
   /** 연결별 UDP 중계 포트 (SRT→UDP 폴백용) */
   private udpPorts = new Map<string, number>();
   private nextUdp = 5611;
+  private apiServer: ProtectionApiServer;
+  private apiPort = PROTECTION_API_DEFAULT_PORT;
 
   constructor(emit: Emit) {
     this.emit = emit;
+    this.apiServer = new ProtectionApiServer(() =>
+      resolveRelayEndpointInfo({
+        appRoot: projectRoot(),
+        apiBaseUrl: this.settings?.apiBaseUrl,
+        customHost: this.settings?.customHost,
+        customSrtPort: this.settings?.customSrtPort,
+        customRtmpPort: this.settings?.customRtmpPort,
+        mode: this.settings?.mode || 'direct',
+      }),
+    );
     this.store = new ElectronStore({
       name: 'lte-ndi-bridge-settings',
       defaults: DEFAULT_SETTINGS,
+      encryptionKey: getStoreEncryptionKey(),
     });
     const raw = { ...DEFAULT_SETTINGS, ...this.store.store } as AppSettings & {
       ndiLiveu?: string;
@@ -103,9 +130,101 @@ export class BridgeController {
   }
 
   async init(): Promise<void> {
-    this.network = await detectNetwork(DEFAULT_RELAY.host);
+    await this.refreshRelayEndpointCache();
+    const remoteBase = (this.settings.apiBaseUrl || process.env.LTE_NDI_API_BASE || '').trim();
+    if (remoteBase) {
+      void syncCatalogFromApi(remoteBase);
+    }
+    const probeHost = this.settings.cachedRelayHost || DEFAULT_RELAY.host || '1.1.1.1';
+    this.network = await detectNetwork(probeHost);
+    try {
+      this.apiPort = await this.apiServer.start(PROTECTION_API_DEFAULT_PORT);
+    } catch {
+      /* 포트 충돌 시 무시 — 티켓 발급은 실패 안내 */
+    }
     this.persistSettings();
     this.push();
+  }
+
+  /** 원격 API → secrets → 캐시 순으로 기본 릴레이 호스트 채움 */
+  async refreshRelayEndpointCache(): Promise<void> {
+    const remoteBase = (this.settings.apiBaseUrl || process.env.LTE_NDI_API_BASE || '').trim();
+    if (remoteBase) {
+      const remote = await fetchRemoteRelayEndpoints(remoteBase);
+      if (remote?.host) {
+        this.settings.cachedRelayHost = remote.host;
+        this.settings.cachedRelaySrtPort = remote.srtPort;
+        this.settings.cachedRelayRtmpPort = remote.rtmpPort;
+        return;
+      }
+    }
+    const info = resolveRelayEndpointInfo({
+      appRoot: projectRoot(),
+      apiBaseUrl: remoteBase,
+      customHost: this.settings.customHost,
+      customSrtPort: this.settings.customSrtPort,
+      customRtmpPort: this.settings.customRtmpPort,
+      mode: this.settings.mode,
+    });
+    if (info.host) {
+      this.settings.cachedRelayHost = info.host;
+      this.settings.cachedRelaySrtPort = info.srtPort;
+      this.settings.cachedRelayRtmpPort = info.rtmpPort;
+      if (info.source === 'secrets' || info.source === 'api') {
+        saveCachedRelay({
+          host: info.host,
+          srtPort: info.srtPort,
+          rtmpPort: info.rtmpPort,
+          label: info.label,
+        });
+      }
+    }
+  }
+
+  /**
+   * Relay QR용 단기 티켓. 장기 구독 토큰은 QR에 넣지 않습니다.
+   * redeemBase는 폰이 닿는 LAN(또는 설정한 apiBaseUrl)입니다.
+   */
+  mintQrTicket(connectionId: string): {
+    ticketId: string;
+    redeemBaseUrl: string;
+    expiresAtMs: number;
+  } | null {
+    const conn = this.settings.connections.find((c) => c.id === connectionId);
+    if (!conn) return null;
+    if (this.settings.mode === 'direct') return null;
+    const tenant = this.settings.tenantId.trim();
+    const pass = this.settings.token;
+    if (!tenant || !pass) return null;
+
+    const { host, srtPort, rtmpPort } = resolveRelayHost(this.settings);
+    if (!host) return null;
+
+    const pathName = `live/${tenant}/${conn.path}`;
+    const lan = this.network.lanIp || this.network.tailscaleIp || '127.0.0.1';
+    const remoteApi = (this.settings.apiBaseUrl || '').trim().replace(/\/$/, '');
+    const redeemBaseUrl = remoteApi || `http://${lan}:${this.apiPort}`;
+
+    const rec = mintRelayTicket({
+      redeemBaseUrl,
+      host,
+      srtPort,
+      rtmpPort,
+      path: pathName,
+      protocol: conn.protocol,
+      latencyMs: this.settings.latencyMs,
+      tenantId: tenant,
+      publishPass: pass,
+    });
+    return {
+      ticketId: rec.ticket.ticketId,
+      redeemBaseUrl: rec.ticket.redeemBaseUrl,
+      expiresAtMs: rec.ticket.expiresAtMs,
+    };
+  }
+
+  dispose(): void {
+    this.apiServer.stop();
   }
 
   getSnapshot(): BridgeSnapshot {
@@ -272,7 +391,9 @@ export class BridgeController {
       }
     }
 
-    this.network = await detectNetwork(DEFAULT_RELAY.host);
+    await this.refreshRelayEndpointCache();
+    const probeHost = this.settings.cachedRelayHost || DEFAULT_RELAY.host || '1.1.1.1';
+    this.network = await detectNetwork(probeHost);
     this.settings.running = true;
     this.persistSettings();
     await this.restartRunners();

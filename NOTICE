@@ -1,0 +1,8 @@
+LTE-NDI-Bridge
+Copyright (c) 2026 anyplan75. All rights reserved.
+
+이 소프트웨어는 독점(비공개) 라이선스(UNLICENSED)입니다.
+제3자 오픈소스 구성 요소의 고지는 THIRD_PARTY_LICENSES.md 를 참고하세요.
+
+NDI® 는 Vizrt NDI AB의 상표입니다. NDI 런타임/SDK 재배포는 Vizrt 라이선스 조건을 따릅니다.
+ffmpeg 바이너리 재배포는 해당 빌드의 LGPL/GPL 조건을 따릅니다 — vendor에 넣는 빌드의 라이선스 문서를 함께 보관하세요.

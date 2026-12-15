@@ -1,3 +1,6 @@
+/**
+ * Copyright (c) 2026 anyplan75. All rights reserved.
+ */
 import { app, BrowserWindow, clipboard, ipcMain } from 'electron';
 import path from 'path';
 import type { BridgeConnection, DeviceTypeId } from '../shared/devicePresets';
@@ -66,6 +69,7 @@ app.whenReady().then(async () => {
   );
   ipcMain.handle('bridge:removeConnection', (_e, id: string) => bridge.removeConnection(id));
   ipcMain.handle('bridge:selectConnection', (_e, id: string) => bridge.selectConnection(id));
+  ipcMain.handle('bridge:mintQrTicket', (_e, connectionId: string) => bridge.mintQrTicket(connectionId));
   ipcMain.handle('bridge:copy', (_e, text: string) => {
     clipboard.writeText(text);
   });
@@ -82,6 +86,7 @@ app.on('before-quit', () => {
   if (quitting) return;
   quitting = true;
   bridge?.stop({ emit: false });
+  bridge?.dispose();
 });
 
 app.on('window-all-closed', () => {

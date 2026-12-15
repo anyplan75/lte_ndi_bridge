@@ -1,3 +1,6 @@
+/**
+ * Copyright (c) 2026 anyplan75. All rights reserved.
+ */
 import type { CompanyId } from './deviceCatalog';
 import type { BridgeConnection, DeviceTypeId, StreamProtocol } from './devicePresets';
 import { defaultConnections } from './devicePresets';
@@ -66,6 +69,15 @@ export interface AppSettings {
   lastCompanyId?: CompanyId;
   /** 연결 추가 UI: 마지막 선택 제품(deviceType) */
   lastDeviceTypeId?: DeviceTypeId;
+  /**
+   * 보호 API 베이스 URL (예: https://api.example.com).
+   * 비어 있으면 브리지가 띄운 로컬 보호 API(티켓 교환)를 씁니다.
+   */
+  apiBaseUrl?: string;
+  /** 원격/캐시에서 받은 기본 릴레이 호스트 (코드 하드코딩 대체) */
+  cachedRelayHost?: string;
+  cachedRelaySrtPort?: number;
+  cachedRelayRtmpPort?: number;
 }
 
 /** 연결별 게시·읽기 URL */
@@ -123,9 +135,12 @@ export interface QrUiSettings {
   qrBitrateKbps: number;
 }
 
-/** 기본 구독 릴레이(오라클 공개 IP). 비밀 토큰은 여기 두지 않음. */
+/**
+ * 기본 구독 릴레이 플레이스홀더.
+ * 실제 호스트는 secrets / 캐시 / 보호 API / 환경변수로만 채웁니다(코드에 공개 IP 하드코딩 금지).
+ */
 export const DEFAULT_RELAY = {
-  host: '129.225.203.47',
+  host: '',
   srtPort: 8890,
   rtmpPort: 1935,
   label: 'Oracle LTE Relay',

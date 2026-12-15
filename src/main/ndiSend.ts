@@ -72,7 +72,9 @@ function loadNdi(): NdiApi | null {
     cached = { send_create, send_destroy, send_video_v2 };
     return cached;
   } catch (e) {
-    console.error('[ndi] load failed', e);
+    if (process.env.NODE_ENV !== 'production' || process.env.LTE_NDI_DEBUG === '1') {
+      console.error('[ndi] load failed', e);
+    }
     return null;
   }
 }
