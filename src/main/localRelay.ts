@@ -20,7 +20,7 @@ export class LocalRelay {
 
   private adopted = false;
 
-  /** TCP 1935 가 열려 있으면 외부 MediaMTX로 간주 */
+  /** TCP 포트가 열려 있으면 true */
   private async portOpen(port: number, host = '127.0.0.1'): Promise<boolean> {
     return new Promise((resolve) => {
       const socket = net.connect({ port, host });
@@ -39,15 +39,43 @@ export class LocalRelay {
     });
   }
 
+  /**
+   * Bridge는 path ready·비트레이트를 127.0.0.1:9997 API로 본다.
+   * Homebrew MediaMTX 기본값은 api:false 라서 1935만 열려 있으면
+   * 채택 후 「신호 대기」에 영원히 멈춘다 — 채택 전에 API를 확인한다.
+   */
+  private async apiReachable(): Promise<boolean> {
+    try {
+      const ac = new AbortController();
+      const t = setTimeout(() => ac.abort(), 800);
+      const res = await fetch('http://127.0.0.1:9997/v3/paths/list', { signal: ac.signal });
+      clearTimeout(t);
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  private readonly adoptApiMissingError =
+    '외부 MediaMTX(:1935)는 있지만 API(:9997)가 꺼져 있습니다. Homebrew면 mediamtx.yml 에 api: true / apiAddress: 127.0.0.1:9997 후 brew services restart mediamtx. 또는 brew services stop mediamtx 뒤 scripts/start-direct-mediamtx.sh 를 쓰세요.';
+
+  private async adoptExternal(): Promise<{ ok: boolean; error?: string }> {
+    if (!(await this.apiReachable())) {
+      this.adopted = false;
+      return { ok: false, error: this.adoptApiMissingError };
+    }
+    this.adopted = true;
+    this.owned = false;
+    this.proc = null;
+    return { ok: true };
+  }
+
   async start(): Promise<{ ok: boolean; error?: string }> {
     if (this.proc && this.proc.exitCode === null) return { ok: true };
 
-    // 외부 MediaMTX(스크립트·다른 브리지) 이미 기동 → 채택
+    // 외부 MediaMTX(스크립트·다른 브리지) 이미 기동 → API 확인 후 채택
     if (await this.portOpen(1935)) {
-      this.adopted = true;
-      this.owned = false;
-      this.proc = null;
-      return { ok: true };
+      return this.adoptExternal();
     }
 
     const bin = resolveBinary('mediamtx');
@@ -69,12 +97,9 @@ export class LocalRelay {
       });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      // 샌드박스 등으로 spawn 실패 시 포트 재확인
+      // 샌드박스 등으로 spawn 실패 시 포트·API 재확인
       if (await this.portOpen(1935)) {
-        this.adopted = true;
-        this.owned = false;
-        this.proc = null;
-        return { ok: true };
+        return this.adoptExternal();
       }
       return {
         ok: false,

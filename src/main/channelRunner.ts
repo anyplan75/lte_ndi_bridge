@@ -143,11 +143,15 @@ export class ChannelRunner {
     if (!pathName) return true;
     const started = Date.now();
     let lastLog = 0;
+    let apiDownStreak = 0;
     while (!this.stopping && !this.authFailed && gen === this.loopGen) {
+      let apiOk = false;
       try {
         const res = await fetch(
           `http://127.0.0.1:9997/v3/paths/get/${encodeURIComponent(pathName)}`,
         );
+        apiOk = true;
+        apiDownStreak = 0;
         if (res.ok) {
           const data = (await res.json()) as {
             ready?: boolean;
@@ -160,16 +164,17 @@ export class ChannelRunner {
           }
         }
       } catch {
-        /* API 대기 */
+        apiDownStreak += 1;
       }
       if (Date.now() - started > maxMs) return false;
       const now = Date.now();
       if (now - lastLog > 8000) {
         lastLog = now;
-        this.onEvent({
-          type: 'log',
-          line: `[${this.id}] MediaMTX path "${pathName}" 게시 대기 중… (Cam GO LIVE 후 NDI 송출)`,
-        });
+        const line =
+          !apiOk || apiDownStreak > 0
+            ? `[${this.id}] MediaMTX API(:9997) 없음 — Homebrew면 api: true 후 restart, 또는 brew stop 뒤 start-direct-mediamtx.sh`
+            : `[${this.id}] MediaMTX path "${pathName}" 게시 대기 중… (Cam GO LIVE 후 NDI 송출)`;
+        this.onEvent({ type: 'log', line });
         this.onEvent({ type: 'led', led: 'reconnecting' });
       }
       await new Promise((r) => setTimeout(r, 800));
