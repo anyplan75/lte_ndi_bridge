@@ -21,7 +21,9 @@ rtmpAddress: :1935
 srt: true
 srtAddress: :8890
 srtMinLatency: 120ms
-rtsp: false
+# 로컬 ffmpeg 읽기는 RTSP(8554) 우선 — RTMP 재읽기보다 큐 적체가 적음
+rtsp: true
+rtspAddress: :8554
 hls: false
 webrtc: false
 moq: false
