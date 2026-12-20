@@ -4,19 +4,22 @@ module.exports = {
   theme: {
     extend: {
       colors: {
-        panel: '#12141a',
-        ink: '#e8eaef',
-        mute: '#8b93a7',
-        accent: '#3dd6c6',
-        warn: '#f0b429',
-        danger: '#f07178',
-        ledIdle: '#4a5160',
-        ledOk: '#3ddc97',
-        ledReconnect: '#f0b429',
+        canvas: '#121212',
+        card: '#1E1E1E',
+        ink: '#E8EAED',
+        mute: '#9AA0A6',
+        live: '#00D26A',
+        danger: '#FF4D4F',
+        active: '#3B82F6',
+        warn: '#F5A623',
+        line: '#2A2A2A',
       },
       fontFamily: {
         display: ['"IBM Plex Sans"', 'system-ui', 'sans-serif'],
         mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace'],
+      },
+      height: {
+        header: '56px',
       },
     },
   },
