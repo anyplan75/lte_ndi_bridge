@@ -448,6 +448,20 @@ function qrModal(): string {
           ? `<div class="banner" style="margin-bottom:10px">Relay 토큰이 없어 Direct LAN QR로 표시합니다. 현장은 Direct가 기본입니다.</div>`
           : ''
       }
+      ${
+        conn.deviceType !== 'iphone' &&
+        conn.deviceType !== 'galaxy' &&
+        conn.deviceType !== 'android-phone'
+          ? `<div class="banner" style="margin-bottom:10px">Cam Sender는 <b>iPhone/Galaxy</b> 카드 QR을 스캔하세요. 이 QR은 ${esc(conn.label)} 장비용입니다.</div>`
+          : ''
+      }
+      ${
+        snap!.network.lanIp
+          ? `<p class="text-xs text-mute mb-2">브리지 LAN: <b class="text-white">${esc(snap!.network.lanIp)}</b>${
+              snap!.settings.running ? '' : ' · MediaMTX가 떠 있으면「전체 시작」전에도 송출 가능'
+            }</p>`
+          : `<div class="banner" style="margin-bottom:10px">LAN IP를 못 찾았습니다. Wi‑Fi/유선 연결을 확인하세요.</div>`
+      }
       <div class="qr-box">
         ${qrDataUrl ? `<img src="${qrDataUrl}" alt="연결 QR" />` : `<span class="text-mute text-xs">생성 중…</span>`}
       </div>
