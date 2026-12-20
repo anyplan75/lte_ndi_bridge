@@ -347,7 +347,10 @@ export class BridgeController {
       id,
       conn.ndiName,
       () => {
-        const u = buildConnectionUrls(this.settings, this.network, conn);
+        // path_remap 후에도 최신 connections 기준으로 읽기
+        const live =
+          this.settings.connections.find((c) => c.id === id) || conn;
+        const u = buildConnectionUrls(this.settings, this.network, live);
         if (this.settings.mode === 'direct') return u.localReadUrl;
         return u.readSrtUrl || u.localReadUrl;
       },
@@ -357,6 +360,20 @@ export class BridgeController {
           this.channels[id] = { ...this.channels[id]!, led: ev.led };
         } else if (ev.type === 'stats') {
           this.channels[id] = { ...this.channels[id]!, stats: ev.stats };
+        } else if (ev.type === 'path_remap') {
+          // Cam이 cam 등으로 게시하면 카드 path를 맞춰 QR·표시 일치
+          const cur = this.settings.connections.find((c) => c.id === id);
+          if (cur && cur.path !== ev.to) {
+            this.settings.connections = this.settings.connections.map((c) =>
+              c.id === id ? { ...c, path: ev.to } : c,
+            );
+            this.channels[id] = {
+              ...this.channels[id]!,
+              path: ev.to,
+              lastError: `path ${ev.from} → ${ev.to}`,
+            };
+            this.persistSettings();
+          }
         } else if (ev.type === 'auth_failed') {
           this.authBanner = '인증 실패 (구독 토큰 확인 필요)';
           this.channels[id] = {
@@ -365,6 +382,19 @@ export class BridgeController {
             lastError: ev.message,
           };
           for (const r of Object.values(this.runners)) r.stop();
+        } else if (ev.type === 'log') {
+          const line = ev.line || '';
+          // ffmpeg/NDI 실패를 카드에 남겨 MacBook「신호대기」원인 보이게
+          if (
+            /ffmpeg 없음|NDI DLL 없음|NDI 송신기 실패|dyld|읽기 실패|spawn 오류|ffmpeg:|ffmpeg 종료.*읽기 실패/i.test(
+              line,
+            )
+          ) {
+            this.channels[id] = {
+              ...this.channels[id]!,
+              lastError: line.replace(/^\[.*?\]\s*/, '').slice(0, 160),
+            };
+          }
         }
         this.push();
       },

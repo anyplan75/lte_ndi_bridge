@@ -301,6 +301,11 @@ function cameraCard(
       <span>|</span>
       <span><b>${latencyMs}</b> ms</span>
     </div>
+    ${
+      ch?.lastError && led !== 'streaming'
+        ? `<div class="text-[11px] text-amber-400/90 mt-1 truncate" title="${esc(ch.lastError)}">${esc(ch.lastError)}</div>`
+        : ''
+    }
     <div class="cam-footer">
       <label class="ndi-toggle">
         <input type="checkbox" data-ndi="${esc(c.id)}" ${c.enabled ? 'checked' : ''} />
@@ -712,18 +717,25 @@ function bind(): void {
   });
 
   document.getElementById('btn-add-confirm')?.addEventListener('click', async () => {
-    const baseType = (snap!.settings.lastDeviceTypeId || 'iphone') as DeviceTypeId;
+    // 현장 Cam 기본은 iPhone RTMP. lastDeviceType이 LiveU여도 폰 path를 씀.
+    const last = snap!.settings.lastDeviceTypeId;
+    const phoneTypes = new Set(['iphone', 'galaxy', 'android-phone']);
+    const baseType = (phoneTypes.has(last || '') ? last : 'iphone') as DeviceTypeId;
     const label = addDraft.label.trim() || 'CAM';
     const ndiName = addDraft.ndiName.trim() || `${label}-IN`;
-    // path는 라벨 기반 자동 · 프리셋 프로토콜/해상도 유지
-    const pathBase = label
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || 'cam';
+    const preset = getProduct(baseType);
+    // 폰 카드는 프리셋 path 유지(라벨 CAM → path cam 금지). Cam QR·MediaMTX·NDI가 어긋남.
+    const isPhone = phoneTypes.has(baseType);
+    const path = isPhone
+      ? preset.bridgeDefaults.path
+      : label
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') || 'custom';
     snap = await window.lteBridge.addConnection(baseType, {
       label,
       ndiName,
-      path: pathBase,
+      path,
     });
     closeModal();
     render();
