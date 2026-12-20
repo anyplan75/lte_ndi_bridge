@@ -34,6 +34,7 @@ export class ChannelRunner {
   private ffProc: ChildProcess | null = null;
   private ndi: NdiBgraSender | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private metricsTimer: NodeJS.Timeout | null = null;
   private stopping = false;
   private authFailed = false;
   private udpPort: number;
@@ -66,9 +67,50 @@ export class ChannelRunner {
     this.loopGen += 1;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.stopMetricsPoll();
     this.killDecode();
     this.destroyNdi();
     this.onEvent({ type: 'led', led: 'idle' });
+  }
+
+  private stopMetricsPoll(): void {
+    if (this.metricsTimer) clearInterval(this.metricsTimer);
+    this.metricsTimer = null;
+  }
+
+  /**
+   * NDI 첫 프레임 전에 MediaMTX ready만으로도 카드 메트릭·LIVE를 켠다.
+   * Cam이 짧게만 붙어 있어도 「신호 대기」에 고정되지 않게 한다.
+   */
+  private markPublisherLive(
+    pathName: string,
+    data?: {
+      ready?: boolean;
+      tracks?: unknown[];
+      tracks2?: Array<{ codecProps?: { width?: number; height?: number } }>;
+    },
+  ): void {
+    let resolution = `${NDI_W}x${NDI_H}`;
+    const t0 = data?.tracks2?.[0]?.codecProps;
+    if (t0?.width && t0?.height) resolution = `${t0.width}x${t0.height}`;
+    this.stats = {
+      resolution,
+      fps: this.stats.fps || NDI_FPS,
+      bitrateKbps: this.stats.bitrateKbps || 0,
+    };
+    this.onEvent({ type: 'led', led: 'streaming' });
+    this.onEvent({ type: 'stats', stats: this.stats });
+    this.startMetricsPoll(pathName);
+    void this.refreshBitrateFromMediamtx(pathName);
+  }
+
+  private startMetricsPoll(pathName: string): void {
+    if (!pathName) return;
+    this.stopMetricsPoll();
+    this.metricsTimer = setInterval(() => {
+      if (this.stopping) return;
+      void this.refreshBitrateFromMediamtx(pathName);
+    }, 1000);
   }
 
   /** ffmpeg/SRT만 종료. NDI 송신기는 유지(다른 PC discovery 유지). */
@@ -143,33 +185,40 @@ export class ChannelRunner {
     if (!pathName) return true;
     const started = Date.now();
     let lastLog = 0;
+    let apiDownStreak = 0;
     while (!this.stopping && !this.authFailed && gen === this.loopGen) {
+      let apiOk = false;
       try {
         const res = await fetch(
           `http://127.0.0.1:9997/v3/paths/get/${encodeURIComponent(pathName)}`,
         );
+        apiOk = true;
+        apiDownStreak = 0;
         if (res.ok) {
           const data = (await res.json()) as {
             ready?: boolean;
             tracks?: unknown[];
+            tracks2?: Array<{ codecProps?: { width?: number; height?: number } }>;
             readers?: unknown[];
             bytesReceived?: number;
           };
           if (data.ready === true || (Array.isArray(data.tracks) && data.tracks.length > 0)) {
+            this.markPublisherLive(pathName, data);
             return true;
           }
         }
       } catch {
-        /* API 대기 */
+        apiDownStreak += 1;
       }
       if (Date.now() - started > maxMs) return false;
       const now = Date.now();
       if (now - lastLog > 8000) {
         lastLog = now;
-        this.onEvent({
-          type: 'log',
-          line: `[${this.id}] MediaMTX path "${pathName}" 게시 대기 중… (Cam GO LIVE 후 NDI 송출)`,
-        });
+        const line =
+          !apiOk || apiDownStreak > 0
+            ? `[${this.id}] MediaMTX API(:9997) 없음 — Homebrew면 api: true 후 restart, 또는 brew stop 뒤 start-direct-mediamtx.sh`
+            : `[${this.id}] MediaMTX path "${pathName}" 게시 대기 중… (Cam GO LIVE 후 NDI 송출)`;
+        this.onEvent({ type: 'log', line });
         this.onEvent({ type: 'led', led: 'reconnecting' });
       }
       await new Promise((r) => setTimeout(r, 800));
@@ -218,8 +267,23 @@ export class ChannelRunner {
     if (this.stopping || this.authFailed || gen !== this.loopGen) return;
 
     const ffHasSrt = this.ffmpegSupportsSrt(ffmpeg);
-    if (ffHasSrt || readUrl.startsWith('rtmp://') || readUrl.startsWith('udp://')) {
-      this.spawnFfmpegToNdi(ffmpeg, ['-fflags', 'nobuffer', '-flags', 'low_delay', '-i', readUrl], gen);
+    if (ffHasSrt || readUrl.startsWith('rtmp://') || readUrl.startsWith('udp://') || readUrl.startsWith('rtsp://')) {
+      // 저지연·빠른 프로브로 MediaMTX "reader too slow" 완화
+      const inputArgs = [
+        '-fflags',
+        'nobuffer+discardcorrupt',
+        '-flags',
+        'low_delay',
+        '-probesize',
+        '32768',
+        '-analyzeduration',
+        '0',
+        '-thread_queue_size',
+        '512',
+        '-i',
+        this.preferLocalRtsp(readUrl),
+      ];
+      this.spawnFfmpegToNdi(ffmpeg, inputArgs, gen);
       return;
     }
 
@@ -269,6 +333,20 @@ export class ChannelRunner {
     }
   }
 
+  /** 로컬 RTMP 재읽기 대신 RTSP(8554) — 큐 적체·reader too slow 완화. 실패 시 호출측이 RTMP 유지. */
+  private preferLocalRtsp(readUrl: string): string {
+    if (!readUrl.startsWith('rtmp://')) return readUrl;
+    try {
+      const u = new URL(readUrl);
+      if (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') return readUrl;
+      const path = u.pathname.replace(/^\/+/, '').replace(/\/+$/, '');
+      if (!path) return readUrl;
+      return `rtsp://127.0.0.1:8554/${path}`;
+    } catch {
+      return readUrl;
+    }
+  }
+
   /** ffmpeg → stdout BGRA raw → NdiBgraSender */
   private spawnFfmpegToNdi(ffmpeg: string, inputArgs: string[], gen: number): void {
     if (!this.ndi || gen !== this.loopGen) return;
@@ -294,7 +372,7 @@ export class ChannelRunner {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env },
     });
-    this.onEvent({ type: 'led', led: 'reconnecting' });
+    // MediaMTX ready면 이미 streaming — ffmpeg 기동만으로 reconnecting으로 되돌리지 않음
     this.onEvent({
       type: 'log',
       line: `[${this.id}] ffmpeg 읽기 시작 ← ${inputArgs[inputArgs.length - 1] || '?'}`,
@@ -306,6 +384,7 @@ export class ChannelRunner {
     let stderrBuf = '';
     const readUrl = inputArgs[inputArgs.length - 1] || '';
     const pathName = pathNameFromReadUrl(readUrl);
+    this.startMetricsPoll(pathName);
 
     this.ffProc.stdout?.on('data', (chunk: Buffer) => {
       if (!this.ndi || this.stopping || gen !== this.loopGen) return;
@@ -403,8 +482,25 @@ export class ChannelRunner {
     if (!pathName || this.stopping) return;
     try {
       const res = await fetch(`http://127.0.0.1:9997/v3/paths/get/${encodeURIComponent(pathName)}`);
-      if (!res.ok) return;
-      const data = (await res.json()) as { bytesReceived?: number; inboundBytes?: number };
+      if (!res.ok) {
+        // 게시 끊김 → 카드는 신호 대기로 (NDI 송신기는 유지)
+        if (this.stats.bitrateKbps !== 0 || this.stats.fps !== 0) {
+          this.stats = { resolution: this.stats.resolution, fps: 0, bitrateKbps: 0 };
+          this.onEvent({ type: 'stats', stats: this.stats });
+        }
+        this.onEvent({ type: 'led', led: 'reconnecting' });
+        this.lastPathBytes = 0;
+        this.lastPathBytesAt = 0;
+        return;
+      }
+      const data = (await res.json()) as {
+        bytesReceived?: number;
+        inboundBytes?: number;
+        ready?: boolean;
+      };
+      if (data.ready === false) {
+        this.onEvent({ type: 'led', led: 'reconnecting' });
+      }
       const bytes = Number(data.bytesReceived ?? data.inboundBytes ?? 0);
       const now = Date.now();
       if (this.lastPathBytesAt > 0 && bytes >= this.lastPathBytes) {
@@ -413,6 +509,7 @@ export class ChannelRunner {
         if (bitrateKbps >= 0) {
           this.stats = { ...this.stats, bitrateKbps };
           this.onEvent({ type: 'stats', stats: this.stats });
+          if (bitrateKbps > 0) this.onEvent({ type: 'led', led: 'streaming' });
         }
       }
       this.lastPathBytes = bytes;
