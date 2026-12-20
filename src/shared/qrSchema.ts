@@ -41,6 +41,11 @@ export interface LteConnectQrV1 {
 
 export type QrHostChoice = 'lan' | 'tailscale' | 'custom';
 
+/** Relay QR/시작에 쓸 테넌트·토큰이 채워졌는지 */
+export function relayCredentialsReady(settings: AppSettings): boolean {
+  return Boolean(settings.tenantId.trim() && settings.token.trim());
+}
+
 export function parseConnectQr(raw: string): LteConnectQrV1 | null {
   try {
     const j = JSON.parse(raw) as Partial<LteConnectQrV1>;
@@ -65,6 +70,17 @@ function resolveQrHost(
   return host;
 }
 
+function hostsBlock(
+  network: NetworkHints,
+  customHost?: string,
+): NonNullable<LteConnectQrV1['hosts']> {
+  return {
+    lan: network.lanIp,
+    tailscale: network.tailscaleIp,
+    custom: customHost?.trim() || null,
+  };
+}
+
 export function buildConnectQrForConnection(opts: {
   settings: AppSettings;
   network: NetworkHints;
@@ -80,6 +96,18 @@ export function buildConnectQrForConnection(opts: {
     conn.recommendedBitrateKbps ??
     preset.recommendedBitrateKbps;
   const latencyMs = settings.latencyMs;
+
+  // Relay인데 토큰 없으면 TENANT/TOKEN 자리표시자 QR 금지 → Direct LAN QR (현장 기본)
+  if (settings.mode !== 'direct' && !relayCredentialsReady(settings)) {
+    const direct = buildConnectQrForConnection({
+      ...opts,
+      settings: { ...settings, mode: 'direct' },
+    });
+    return {
+      ...direct,
+      note: `${conn.label} · Relay 토큰 없음 → Direct LAN QR. 같은 Wi‑Fi에서 스캔하세요.`,
+    };
+  }
 
   if (settings.mode === 'direct') {
     const host = resolveQrHost(settings, network, opts.hostChoice || 'lan', opts.customHost);
@@ -98,11 +126,7 @@ export function buildConnectQrForConnection(opts: {
         srtUrl,
         latencyMs,
         recommendedBitrateKbps: bitrate,
-        hosts: {
-          lan: network.lanIp,
-          tailscale: network.tailscaleIp,
-          custom: opts.customHost?.trim() || null,
-        },
+        hosts: hostsBlock(network, opts.customHost),
         deviceType: conn.deviceType,
         deviceLabel: conn.label,
         ndiName: conn.ndiName,
@@ -122,11 +146,7 @@ export function buildConnectQrForConnection(opts: {
       rtmpUrl,
       latencyMs,
       recommendedBitrateKbps: bitrate,
-      hosts: {
-        lan: network.lanIp,
-        tailscale: network.tailscaleIp,
-        custom: opts.customHost?.trim() || null,
-      },
+      hosts: hostsBlock(network, opts.customHost),
       deviceType: conn.deviceType,
       deviceLabel: conn.label,
       ndiName: conn.ndiName,
@@ -135,11 +155,12 @@ export function buildConnectQrForConnection(opts: {
     };
   }
 
-  // Relay
+  // Relay (유효 토큰만)
   const { host, srtPort, rtmpPort } = resolveRelayHost(settings);
-  const tenant = settings.tenantId.trim() || 'TENANT';
-  const token = settings.token || 'TOKEN';
+  const tenant = settings.tenantId.trim();
+  const token = settings.token.trim();
   const pathName = `live/${tenant}/${conn.path}`;
+  const hosts = hostsBlock(network, opts.customHost);
 
   if (conn.protocol === 'srt') {
     const streamid = srtStreamId('publish', pathName, tenant, token);
@@ -156,6 +177,7 @@ export function buildConnectQrForConnection(opts: {
       srtUrl,
       latencyMs,
       recommendedBitrateKbps: bitrate,
+      hosts,
       deviceType: conn.deviceType,
       deviceLabel: conn.label,
       ndiName: conn.ndiName,
@@ -176,6 +198,7 @@ export function buildConnectQrForConnection(opts: {
     rtmpUrl,
     latencyMs,
     recommendedBitrateKbps: bitrate,
+    hosts,
     deviceType: conn.deviceType,
     deviceLabel: conn.label,
     ndiName: conn.ndiName,

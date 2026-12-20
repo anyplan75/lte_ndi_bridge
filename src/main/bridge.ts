@@ -126,6 +126,7 @@ export class BridgeController {
 
   updateSettings(partial: Partial<AppSettings>): BridgeSnapshot {
     const wasRunning = this.settings.running;
+    const prevMode = this.settings.mode;
     if (partial.connections) {
       partial = {
         ...partial,
@@ -133,12 +134,40 @@ export class BridgeController {
       };
     }
     this.settings = { ...this.settings, ...partial, running: this.settings.running };
+
+    // Direct로 전환 시 Relay「구독 토큰」오류 배너·카드 LED 해제
+    if (partial.mode === 'direct' && prevMode !== 'direct') {
+      this.authBanner = null;
+      for (const c of this.settings.connections) {
+        if (this.channels[c.id]?.led === 'auth_failed') {
+          this.channels[c.id] = emptyChannel(c);
+        }
+      }
+    }
+    // Relay 토큰을 채우면 인증 배너만 먼저 지움(재시작은 전체 시작)
+    if (
+      this.settings.mode !== 'direct' &&
+      this.settings.tenantId.trim() &&
+      this.settings.token.trim() &&
+      this.authBanner?.includes('구독 토큰')
+    ) {
+      this.authBanner = null;
+    }
+
     this.syncChannelShells();
     this.persistSettings();
     this.push();
     if (wasRunning && (partial.mode || partial.connections)) {
       void this.restartRunners();
     }
+    return this.getSnapshot();
+  }
+
+  /** QR 생성 전 LAN IP 등 갱신(전체 시작 전에도 QR 호스트가 맞게) */
+  async refreshNetwork(): Promise<BridgeSnapshot> {
+    this.network = await detectNetwork(DEFAULT_RELAY.host);
+    preferNdiAdvertiseIp(this.network.lanIp);
+    this.push();
     return this.getSnapshot();
   }
 

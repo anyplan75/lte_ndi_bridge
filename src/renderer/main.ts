@@ -36,6 +36,7 @@ declare global {
       updateConnection: (id: string, patch: Partial<BridgeConnection>) => Promise<BridgeSnapshot>;
       removeConnection: (id: string) => Promise<BridgeSnapshot>;
       selectConnection: (id: string) => Promise<BridgeSnapshot>;
+      refreshNetwork: () => Promise<BridgeSnapshot>;
       onUpdate: (cb: (s: BridgeSnapshot) => void) => () => void;
       copyText: (text: string) => Promise<void>;
     };
@@ -52,6 +53,8 @@ let modalConnId: string | null = null;
 let qrDataUrl = '';
 let qrJson = '';
 let qrPublishUrl = '';
+let qrNote = '';
+let qrModeLabel = '';
 let qrHostChoice: QrHostChoice = 'lan';
 let qrCustomHost = '';
 let addDraft = { label: '', ndiName: '' };
@@ -143,6 +146,8 @@ async function buildQrFor(conn: BridgeConnection): Promise<void> {
       conn.recommendedBitrateKbps ?? product.bridgeDefaults.recommendedBitrateKbps,
   });
   qrJson = qrToJson(payload);
+  qrNote = payload.note || '';
+  qrModeLabel = payload.mode === 'direct' ? 'Direct LAN' : 'Relay';
   try {
     const j = JSON.parse(qrJson) as { rtmpUrl?: string; srtUrl?: string };
     qrPublishUrl = j.rtmpUrl || j.srtUrl || '';
@@ -167,6 +172,8 @@ function closeModal(): void {
   qrDataUrl = '';
   qrJson = '';
   qrPublishUrl = '';
+  qrNote = '';
+  qrModeLabel = '';
 }
 
 function flash(msg: string): void {
@@ -430,21 +437,28 @@ function addModal(): string {
 function qrModal(): string {
   const conn = findConn(modalConnId);
   if (!conn) return '';
+  const fallbackNote = qrNote.includes('토큰 없음');
   return `
   <div class="modal-backdrop" data-close-modal>
     <div class="modal" role="dialog" aria-label="QR 연결">
       <h2>QR 연결</h2>
-      <p class="sub">${esc(conn.label)} · ${esc(conn.ndiName)}</p>
+      <p class="sub">${esc(conn.label)} · ${esc(conn.ndiName)} · ${esc(qrModeLabel || modeOf(snap!.settings))}</p>
+      ${
+        fallbackNote
+          ? `<div class="banner" style="margin-bottom:10px">Relay 토큰이 없어 Direct LAN QR로 표시합니다. 현장은 Direct가 기본입니다.</div>`
+          : ''
+      }
       <div class="qr-box">
         ${qrDataUrl ? `<img src="${qrDataUrl}" alt="연결 QR" />` : `<span class="text-mute text-xs">생성 중…</span>`}
       </div>
       ${
         qrPublishUrl
           ? `<p class="text-xs font-mono text-mute break-all mb-2">${esc(qrPublishUrl)}</p>`
-          : ''
+          : `<p class="text-xs text-mute mb-2">유효한 게시 URL이 없습니다. Direct로 바꾸거나 Relay 토큰을 입력하세요.</p>`
       }
+      ${qrNote && !fallbackNote ? `<p class="text-xs text-mute mb-2">${esc(qrNote)}</p>` : ''}
       <div class="modal-actions" style="justify-content:space-between">
-        <button type="button" class="btn" id="btn-copy-url">주소 복사</button>
+        <button type="button" class="btn" id="btn-copy-url" ${qrPublishUrl ? '' : 'disabled'}>주소 복사</button>
         <button type="button" class="btn" data-close-modal>닫기</button>
       </div>
       <details class="adv-block">
@@ -537,6 +551,11 @@ function bind(): void {
       const top = (el as HTMLElement).dataset.top as 'direct' | 'relay';
       const mode: BridgeMode = top === 'direct' ? 'direct' : 'relay-default';
       snap = await window.lteBridge.updateSettings({ mode });
+      snap = await window.lteBridge.refreshNetwork();
+      if (modal === 'qr' && modalConnId) {
+        const conn = findConn(modalConnId);
+        if (conn) await buildQrFor(conn);
+      }
       render();
     });
   });
@@ -585,10 +604,13 @@ function bind(): void {
       const id = (el as HTMLElement).dataset.qr!;
       const conn = findConn(id);
       if (!conn) return;
+      // 전체 시작 전이어도 LAN IP가 QR에 맞게 들어가도록 먼저 갱신
+      snap = await window.lteBridge.refreshNetwork();
       snap = await window.lteBridge.selectConnection(id);
       modalConnId = id;
       modal = 'qr';
-      await buildQrFor(conn);
+      const fresh = findConn(id) || conn;
+      await buildQrFor(fresh);
       render();
     });
   });
@@ -892,6 +914,7 @@ async function ensureBridge(): Promise<void> {
       settings = { ...settings, selectedConnectionId: id };
       return push();
     },
+    refreshNetwork: async () => push(),
     onUpdate: (cb) => {
       listeners.push(cb);
       return () => {
