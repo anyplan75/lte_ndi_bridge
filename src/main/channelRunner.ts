@@ -18,7 +18,12 @@ export type RunnerEvent =
   | { type: 'led'; led: ChannelLed }
   | { type: 'stats'; stats: ChannelStats }
   | { type: 'auth_failed'; message: string }
-  | { type: 'log'; line: string };
+  | { type: 'log'; line: string }
+  /** Direct: Cam이 다른 path(예: cam)로 게시하면 카드 path를 맞춤 */
+  | { type: 'path_remap'; from: string; to: string };
+
+/** 폰/현장 Cam이 자주 쓰는 path 별칭 (라벨 CAM→cam QR 등) */
+const PHONE_PATH_ALIASES = ['iphone', 'galaxy', 'android', 'cam', 'cam1', 'cam2', 'cam3'];
 
 /** NDI 송출 고정 해상도 (BGRA 프레임 크기 안정화) */
 const NDI_W = 1280;
@@ -135,46 +140,82 @@ export class ChannelRunner {
     }
   }
 
+  private pathIsReady(data: {
+    ready?: boolean;
+    tracks?: unknown[];
+  }): boolean {
+    return data.ready === true || (Array.isArray(data.tracks) && data.tracks.length > 0);
+  }
+
+  /** MediaMTX에 ready인 path 이름 목록 */
+  private async listReadyPaths(): Promise<string[]> {
+    try {
+      const res = await fetch('http://127.0.0.1:9997/v3/paths/list');
+      if (!res.ok) return [];
+      const data = (await res.json()) as {
+        items?: Array<{ name?: string; ready?: boolean; tracks?: unknown[] }>;
+      };
+      const out: string[] = [];
+      for (const item of data.items || []) {
+        const name = (item.name || '').trim();
+        if (!name) continue;
+        if (this.pathIsReady(item)) out.push(name);
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
   /**
-   * MediaMTX에 게시자가 붙을 때까지 대기.
-   * 스트림 없이 ffmpeg를 띄우면 즉시 종료→재연결 thrashing + NDI 깜빡임.
+   * 게시 path 확정.
+   * 카드 path(iphone)와 Cam QR path(cam)가 달라도, Direct 폰 송출이면 ready path를 받아 NDI에 붙입니다.
    */
-  private async waitForPublisher(pathName: string, gen: number, maxMs = 120_000): Promise<boolean> {
-    if (!pathName) return true;
+  private async resolveReadyPublishPath(
+    preferred: string,
+    gen: number,
+    maxMs = 120_000,
+  ): Promise<string | null> {
+    if (!preferred) return null;
+    const candidates = Array.from(
+      new Set([preferred, ...PHONE_PATH_ALIASES].map((p) => p.toLowerCase())),
+    );
     const started = Date.now();
     let lastLog = 0;
     while (!this.stopping && !this.authFailed && gen === this.loopGen) {
+      // 1) 선호 path
       try {
         const res = await fetch(
-          `http://127.0.0.1:9997/v3/paths/get/${encodeURIComponent(pathName)}`,
+          `http://127.0.0.1:9997/v3/paths/get/${encodeURIComponent(preferred)}`,
         );
         if (res.ok) {
-          const data = (await res.json()) as {
-            ready?: boolean;
-            tracks?: unknown[];
-            readers?: unknown[];
-            bytesReceived?: number;
-          };
-          if (data.ready === true || (Array.isArray(data.tracks) && data.tracks.length > 0)) {
-            return true;
-          }
+          const data = (await res.json()) as { ready?: boolean; tracks?: unknown[] };
+          if (this.pathIsReady(data)) return preferred;
         }
       } catch {
         /* API 대기 */
       }
-      if (Date.now() - started > maxMs) return false;
+
+      // 2) 별칭·기타 ready path (Cam이 cam 으로 보내는 경우)
+      const ready = await this.listReadyPaths();
+      const aliasHit = ready.find((n) => candidates.includes(n.toLowerCase()));
+      if (aliasHit) return aliasHit;
+      // ready path가 하나뿐이면 그걸로 매칭 (현장 1폰)
+      if (ready.length === 1 && ready[0]) return ready[0];
+
+      if (Date.now() - started > maxMs) return null;
       const now = Date.now();
       if (now - lastLog > 8000) {
         lastLog = now;
         this.onEvent({
           type: 'log',
-          line: `[${this.id}] MediaMTX path "${pathName}" 게시 대기 중… (Cam GO LIVE 후 NDI 송출)`,
+          line: `[${this.id}] MediaMTX path "${preferred}" 게시 대기 중… (Cam GO LIVE · path cam/iphone 자동매칭)`,
         });
         this.onEvent({ type: 'led', led: 'reconnecting' });
       }
       await new Promise((r) => setTimeout(r, 800));
     }
-    return false;
+    return null;
   }
 
   private async loop(): Promise<void> {
@@ -202,10 +243,12 @@ export class ChannelRunner {
     }
 
     // Direct 로컬 RTMP 읽기: 게시자가 있을 때만 ffmpeg 기동
+    let effectiveReadUrl = readUrl;
+    let effectivePath = pathName;
     if (readUrl.startsWith('rtmp://')) {
-      const ready = await this.waitForPublisher(pathName, gen);
+      const readyPath = await this.resolveReadyPublishPath(pathName, gen);
       if (this.stopping || this.authFailed || gen !== this.loopGen) return;
-      if (!ready) {
+      if (!readyPath) {
         this.onEvent({
           type: 'log',
           line: `[${this.id}] path "${pathName}" 게시 없음 — 재대기`,
@@ -213,13 +256,43 @@ export class ChannelRunner {
         this.scheduleReconnect(2000);
         return;
       }
+      effectivePath = readyPath;
+      effectiveReadUrl = `rtmp://127.0.0.1:1935/${readyPath}`;
+      if (readyPath !== pathName) {
+        this.onEvent({
+          type: 'path_remap',
+          from: pathName,
+          to: readyPath,
+        });
+        this.onEvent({
+          type: 'log',
+          line: `[${this.id}] Cam path 매칭: "${pathName}" → "${readyPath}" (MediaMTX ready)`,
+        });
+      }
     }
 
     if (this.stopping || this.authFailed || gen !== this.loopGen) return;
 
     const ffHasSrt = this.ffmpegSupportsSrt(ffmpeg);
-    if (ffHasSrt || readUrl.startsWith('rtmp://') || readUrl.startsWith('udp://')) {
-      this.spawnFfmpegToNdi(ffmpeg, ['-fflags', 'nobuffer', '-flags', 'low_delay', '-i', readUrl], gen);
+    if (ffHasSrt || effectiveReadUrl.startsWith('rtmp://') || effectiveReadUrl.startsWith('udp://')) {
+      // RTMP: MediaMTX 게시 직후 핸드셰이크가 늦을 수 있어 rw_timeout·짧은 analyze
+      const inputArgs = effectiveReadUrl.startsWith('rtmp://')
+        ? [
+            '-fflags',
+            'nobuffer+genpts',
+            '-flags',
+            'low_delay',
+            '-rw_timeout',
+            '5000000',
+            '-analyzeduration',
+            '1000000',
+            '-probesize',
+            '1000000',
+            '-i',
+            effectiveReadUrl,
+          ]
+        : ['-fflags', 'nobuffer', '-flags', 'low_delay', '-i', effectiveReadUrl];
+      this.spawnFfmpegToNdi(ffmpeg, inputArgs, gen, effectivePath);
       return;
     }
 
@@ -270,7 +343,12 @@ export class ChannelRunner {
   }
 
   /** ffmpeg → stdout BGRA raw → NdiBgraSender */
-  private spawnFfmpegToNdi(ffmpeg: string, inputArgs: string[], gen: number): void {
+  private spawnFfmpegToNdi(
+    ffmpeg: string,
+    inputArgs: string[],
+    gen: number,
+    forcedPathName?: string,
+  ): void {
     if (!this.ndi || gen !== this.loopGen) return;
     const frameBytes = this.ndi.frameBytes;
     const vf = `fps=${NDI_FPS},scale=${NDI_W}:${NDI_H}:force_original_aspect_ratio=decrease,pad=${NDI_W}:${NDI_H}:(ow-iw)/2:(oh-ih)/2:black,format=bgra`;
@@ -297,7 +375,9 @@ export class ChannelRunner {
     this.onEvent({ type: 'led', led: 'reconnecting' });
     this.onEvent({
       type: 'log',
-      line: `[${this.id}] ffmpeg 읽기 시작 ← ${inputArgs[inputArgs.length - 1] || '?'}`,
+      line: `[${this.id}] ffmpeg 읽기 시작 ← ${inputArgs[inputArgs.length - 1] || '?'}${
+        forcedPathName ? ` (path ${forcedPathName})` : ''
+      } · bin=${ffmpeg}`,
     });
 
     let sawStream = false;
@@ -305,7 +385,7 @@ export class ChannelRunner {
     let lastStat = Date.now();
     let stderrBuf = '';
     const readUrl = inputArgs[inputArgs.length - 1] || '';
-    const pathName = pathNameFromReadUrl(readUrl);
+    const pathName = forcedPathName || pathNameFromReadUrl(readUrl);
 
     this.ffProc.stdout?.on('data', (chunk: Buffer) => {
       if (!this.ndi || this.stopping || gen !== this.loopGen) return;
@@ -392,6 +472,9 @@ export class ChannelRunner {
         type: 'log',
         line: `[${this.id}] ffmpeg 종료 code=${code}${hint}`,
       });
+      if (!sawStream) {
+        this.onEvent({ type: 'led', led: 'reconnecting' });
+      }
       this.killDecode();
       // 게시가 다시 붙을 때까지 짧게 대기 후 재시도 (NDI 송신기는 유지)
       this.scheduleReconnect(sawStream ? 1500 : 2000);
