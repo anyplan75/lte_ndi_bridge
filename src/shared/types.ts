@@ -101,7 +101,8 @@ export interface BridgeSnapshot {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  mode: 'direct',
+  /** 제품은 외부 LTE/5G Relay 전용. LAN Direct는 기본값에서 제외 */
+  mode: 'relay-default',
   latencyMs: 500,
   running: false,
   tenantId: '',
@@ -114,6 +115,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lastCompanyId: 'apple',
   lastDeviceTypeId: 'iphone',
 };
+
+/**
+ * 내부망(LAN/같은 Wi‑Fi) Direct는 지원·권장하지 않음.
+ * 같은 망이면 NDI를 쓰고, Bridge/Cam은 외부 LTE·5G·외부망 전용.
+ */
+export const LAN_UNSUPPORTED_KO =
+  '내부망(같은 Wi‑Fi/LAN)은 지원·권장하지 않습니다. 같은 망이면 NDI를 쓰세요. Bridge/Cam은 외부 LTE·5G·외부 네트워크 전용입니다.';
 
 /** QR에 넣을 추가 설정(electron-store에 병합 가능) */
 export interface QrUiSettings {
