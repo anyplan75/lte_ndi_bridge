@@ -85,11 +85,12 @@ export function buildConnectionUrls(
   const pubProto = relayPublishProtocol(conn);
   const publishUrl =
     pubProto === 'srt'
-      ? `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('publish', pathName, tenant, pass))}&latency=${latency}`
+      ? // MediaMTX/libsrt는 streamid를 URL-decode하지 않음 → percent-encode 금지
+        `srt://${host}:${srtPort}?streamid=${srtStreamId('publish', pathName, tenant, pass)}&latency=${latency}`
       : `rtmp://${host}:${rtmpPort}/${pathName}?user=${encodeURIComponent(tenant)}&pass=${encodeURIComponent(pass)}`;
   // Bridge 읽기: Tailscale RTMP(1935) 우선 — Cam이 SRT로 게시해도 MediaMTX path는 동일
   const readRtmpUrl = `rtmp://${readHost}:1935/${pathName}?user=${encodeURIComponent(tenant)}&pass=${encodeURIComponent(pass)}`;
-  const readSrtUrl = `srt://${readHost}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('read', pathName, tenant, pass))}&latency=${latency}`;
+  const readSrtUrl = `srt://${readHost}:${srtPort}?streamid=${srtStreamId('read', pathName, tenant, pass)}&latency=${latency}`;
 
   return {
     connectionId: conn.id,
