@@ -89,9 +89,13 @@ export class BridgeController {
     } else if (!connections.some((c) => c.id === selectedConnectionId)) {
       selectedConnectionId = connections[0]?.id;
     }
+    // 저장된 Direct → 외부 Relay 기본으로 이전(LAN Direct 제품 경로 제거)
+    const mode =
+      raw.mode === 'direct' ? 'relay-default' : raw.mode || DEFAULT_SETTINGS.mode;
     this.settings = {
       ...DEFAULT_SETTINGS,
       ...raw,
+      mode,
       connections,
       selectedConnectionId,
       running: false,
@@ -126,6 +130,7 @@ export class BridgeController {
 
   updateSettings(partial: Partial<AppSettings>): BridgeSnapshot {
     const wasRunning = this.settings.running;
+    const prevMode = this.settings.mode;
     if (partial.connections) {
       partial = {
         ...partial,
@@ -133,6 +138,28 @@ export class BridgeController {
       };
     }
     this.settings = { ...this.settings, ...partial, running: this.settings.running };
+
+    // Direct 요청은 거부 — 외부 Relay만 허용(LAN 경고는 렌더러에서 표시)
+    if (partial.mode === 'direct') {
+      this.settings.mode = prevMode === 'direct' ? 'relay-default' : prevMode;
+      this.authBanner =
+        '내부망(같은 Wi‑Fi/LAN)은 지원·권장하지 않습니다. 같은 망이면 NDI를 쓰세요. Bridge/Cam은 외부 LTE·5G·외부 네트워크 전용입니다.';
+    } else if (
+      partial.mode === 'relay-default' ||
+      partial.mode === 'relay-custom'
+    ) {
+      if (this.authBanner?.includes('내부망')) this.authBanner = null;
+    }
+    // Relay 토큰을 채우면 인증 배너만 먼저 지움(재시작은 전체 시작)
+    if (
+      this.settings.mode !== 'direct' &&
+      this.settings.tenantId.trim() &&
+      this.settings.token.trim() &&
+      this.authBanner?.includes('구독 토큰')
+    ) {
+      this.authBanner = null;
+    }
+
     this.syncChannelShells();
     this.persistSettings();
     this.push();
@@ -142,7 +169,15 @@ export class BridgeController {
     return this.getSnapshot();
   }
 
-  addConnection(deviceType: DeviceTypeId, overrides?: Partial<BridgeConnection>): BridgeSnapshot {
+  /** QR 생성 전 네트워크 힌트 갱신 */
+  async refreshNetwork(): Promise<BridgeSnapshot> {
+    this.network = await detectNetwork(DEFAULT_RELAY.host);
+    preferNdiAdvertiseIp(this.network.lanIp);
+    this.push();
+    return this.getSnapshot();
+  }
+
+    addConnection(deviceType: DeviceTypeId, overrides?: Partial<BridgeConnection>): BridgeSnapshot {
     const conn = connectionFromPreset(deviceType, overrides);
     if (overrides?.label) conn.label = overrides.label;
     if (overrides?.protocol) conn.protocol = overrides.protocol;
@@ -318,16 +353,40 @@ export class BridgeController {
       id,
       conn.ndiName,
       () => {
-        const u = buildConnectionUrls(this.settings, this.network, conn);
-        if (this.settings.mode === 'direct') return u.localReadUrl;
-        return u.readSrtUrl || u.localReadUrl;
+        // path_remap 후에도 최신 connections 기준으로 읽기
+        const live = this.settings.connections.find((c) => c.id === id) || conn;
+        const u = buildConnectionUrls(this.settings, this.network, live);
+        // Direct·Relay 모두 localReadUrl 우선 (Relay=Tailscale RTMP). SRT는 폴백.
+        return u.localReadUrl || u.readSrtUrl || '';
       },
       () => this.settings.latencyMs,
       (ev) => {
         if (ev.type === 'led') {
-          this.channels[id] = { ...this.channels[id]!, led: ev.led };
+          const next = { ...this.channels[id]!, led: ev.led };
+          if (ev.led === 'idle') next.previewJpeg = undefined;
+          this.channels[id] = next;
         } else if (ev.type === 'stats') {
           this.channels[id] = { ...this.channels[id]!, stats: ev.stats };
+        } else if (ev.type === 'preview') {
+          this.channels[id] = { ...this.channels[id]!, previewJpeg: ev.jpeg };
+        } else if (ev.type === 'clear_error') {
+          const cur = this.channels[id]!;
+          if (cur.lastError) {
+            this.channels[id] = { ...cur, lastError: undefined };
+          }
+        } else if (ev.type === 'path_remap') {
+          const cur = this.settings.connections.find((c) => c.id === id);
+          if (cur && cur.path !== ev.to) {
+            this.settings.connections = this.settings.connections.map((c) =>
+              c.id === id ? { ...c, path: ev.to } : c,
+            );
+            this.channels[id] = {
+              ...this.channels[id]!,
+              path: ev.to,
+              lastError: `path ${ev.from} → ${ev.to}`,
+            };
+            this.persistSettings();
+          }
         } else if (ev.type === 'auth_failed') {
           this.authBanner = '인증 실패 (구독 토큰 확인 필요)';
           this.channels[id] = {
@@ -336,6 +395,18 @@ export class BridgeController {
             lastError: ev.message,
           };
           for (const r of Object.values(this.runners)) r.stop();
+        } else if (ev.type === 'log') {
+          const line = ev.line || '';
+          if (
+            /ffmpeg 없음|NDI DLL 없음|NDI 송신기 실패|dyld|읽기 실패|spawn 오류|ffmpeg:|ffmpeg 종료.*읽기 실패/i.test(
+              line,
+            )
+          ) {
+            this.channels[id] = {
+              ...this.channels[id]!,
+              lastError: line.replace(/^\[.*?\]\s*/, '').slice(0, 160),
+            };
+          }
         }
         this.push();
       },

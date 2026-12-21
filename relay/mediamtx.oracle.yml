@@ -1,5 +1,6 @@
 # Oracle LTE 릴레이 템플릿 (토큰은 서버/로컬 secrets에만 둠)
-# 실제 배포 시 authInternalUsers.demo_user.pass 를 채워 /opt/lte-relay/mediamtx.yml 로 올립니다.
+# 실제 배포 시 authInternalUsers.*.pass 를 채워 /opt/lte-relay/mediamtx.yml 로 올립니다.
+# 공개 RTMP: OCI가 1935를 막으면 호스트 5678→1935 포트맵(run.sh) + Bridge DEFAULT_RELAY.rtmpPort=5678
 logLevel: info
 readTimeout: 20s
 writeTimeout: 20s
@@ -10,13 +11,16 @@ authInternalUsers:
     pass: "CHANGE_ME_DEMO_TOKEN"
     permissions:
       - action: publish
-        path: live/demo_user/liveu
+        path: ~^live/demo_user/.+$
+      - action: read
+        path: ~^live/demo_user/.+$
+  - user: anyplan
+    pass: "CHANGE_ME_ANYPLAN_TOKEN"
+    permissions:
       - action: publish
-        path: live/demo_user/vidiu
+        path: ~^live/anyplan/.+$
       - action: read
-        path: live/demo_user/liveu
-      - action: read
-        path: live/demo_user/vidiu
+        path: ~^live/anyplan/.+$
   - user: any
     pass:
     ips: ["127.0.0.1", "::1"]
@@ -49,5 +53,6 @@ pathDefaults:
   sourceOnDemandCloseAfter: 30s
 
 paths:
-  "~^live/(?P<tenant>[a-zA-Z0-9_-]+)/(liveu|vidiu)$":
+  # cam / iphone / liveu / vidiu / yolobox / custom 등
+  "~^live/(?P<tenant>[a-zA-Z0-9_-]+)/[a-zA-Z0-9_-]+$":
     source: publisher

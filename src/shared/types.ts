@@ -23,6 +23,8 @@ export interface ChannelState {
   led: ChannelLed;
   stats: ChannelStats;
   lastError?: string;
+  /** 카드 프리뷰 JPEG data URL (디코드 프레임) */
+  previewJpeg?: string;
   /** UI용 */
   label?: string;
   deviceType?: DeviceTypeId;
@@ -101,7 +103,8 @@ export interface BridgeSnapshot {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  mode: 'direct',
+  /** 제품은 외부 LTE/5G Relay 전용. LAN Direct는 기본값에서 제외 */
+  mode: 'relay-default',
   latencyMs: 500,
   running: false,
   tenantId: '',
@@ -115,6 +118,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lastDeviceTypeId: 'iphone',
 };
 
+/**
+ * 내부망(LAN/같은 Wi‑Fi) Direct는 지원·권장하지 않음.
+ * 같은 망이면 NDI를 쓰고, Bridge/Cam은 외부 LTE·5G·외부망 전용.
+ */
+export const LAN_UNSUPPORTED_KO =
+  '내부망(같은 Wi‑Fi/LAN)은 지원·권장하지 않습니다. 같은 망이면 NDI를 쓰세요. Bridge/Cam은 외부 LTE·5G·외부 네트워크 전용입니다.';
+
 /** QR에 넣을 추가 설정(electron-store에 병합 가능) */
 export interface QrUiSettings {
   qrHostChoice: 'lan' | 'tailscale' | 'custom';
@@ -123,11 +133,19 @@ export interface QrUiSettings {
   qrBitrateKbps: number;
 }
 
-/** 기본 구독 릴레이(오라클 공개 IP). 비밀 토큰은 여기 두지 않음. */
+/**
+ * 기본 구독 릴레이(오라클).
+ * - host/rtmpPort: LTE Cam 공개 게시(OCI가 1935를 막을 때 5678 우회)
+ * - readHost: Bridge가 Tailscale로 읽기(공개 UDP 8890이 막혀도 SRT/RTMP 가능)
+ * 비밀 토큰은 여기 두지 않음.
+ */
 export const DEFAULT_RELAY = {
   host: '129.225.203.47',
+  /** Bridge 읽기 전용(Tailscale). 없으면 host 사용 */
+  readHost: '100.100.8.84',
   srtPort: 8890,
-  rtmpPort: 1935,
+  /** 공개 RTMP(Cam QR). OCI Security List에 1935 열리면 1935로 되돌림 */
+  rtmpPort: 5678,
   label: 'Oracle LTE Relay',
 };
 

@@ -8,18 +8,32 @@ export function pickDirectHost(network: NetworkHints, prefer: AppSettings['direc
   return network.lanIp || network.tailscaleIp || '127.0.0.1';
 }
 
-export function resolveRelayHost(settings: AppSettings): { host: string; srtPort: number; rtmpPort: number } {
+export function resolveRelayHost(settings: AppSettings): {
+  host: string;
+  readHost: string;
+  srtPort: number;
+  rtmpPort: number;
+} {
   if (settings.mode === 'relay-custom') {
+    const host = settings.customHost.trim() || '127.0.0.1';
     return {
-      host: settings.customHost.trim() || '127.0.0.1',
+      host,
+      readHost: host,
       srtPort: settings.customSrtPort || 8890,
       rtmpPort: settings.customRtmpPort || 1935,
     };
   }
   if (settings.mode === 'relay-default') {
-    return { host: DEFAULT_RELAY.host, srtPort: DEFAULT_RELAY.srtPort, rtmpPort: DEFAULT_RELAY.rtmpPort };
+    const host = DEFAULT_RELAY.host;
+    const readHost = DEFAULT_RELAY.readHost || host;
+    return {
+      host,
+      readHost,
+      srtPort: DEFAULT_RELAY.srtPort,
+      rtmpPort: DEFAULT_RELAY.rtmpPort,
+    };
   }
-  return { host: '127.0.0.1', srtPort: 8890, rtmpPort: 1935 };
+  return { host: '127.0.0.1', readHost: '127.0.0.1', srtPort: 8890, rtmpPort: 1935 };
 }
 
 /** MediaMTX SRT streamid: action:path:user:pass */
@@ -62,7 +76,7 @@ export function buildConnectionUrls(
     };
   }
 
-  const { host, srtPort, rtmpPort } = resolveRelayHost(settings);
+  const { host, readHost, srtPort, rtmpPort } = resolveRelayHost(settings);
   const tenant = settings.tenantId.trim() || 'TENANT';
   const pass = settings.token || 'TOKEN';
   const pathName = relayPath(settings, conn);
@@ -70,14 +84,16 @@ export function buildConnectionUrls(
     conn.protocol === 'srt'
       ? `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('publish', pathName, tenant, pass))}&latency=${latency}`
       : `rtmp://${host}:${rtmpPort}/${pathName}?user=${encodeURIComponent(tenant)}&pass=${encodeURIComponent(pass)}`;
-  const readSrtUrl = `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('read', pathName, tenant, pass))}&latency=${latency}`;
+  // Bridge 읽기: Tailscale RTMP(1935) 우선 — Cam이 RTMP로 게시하고, 공개 UDP 8890/SRT는 OCI·방화벽에서 깨지기 쉬움
+  const readRtmpUrl = `rtmp://${readHost}:1935/${pathName}?user=${encodeURIComponent(tenant)}&pass=${encodeURIComponent(pass)}`;
+  const readSrtUrl = `srt://${readHost}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('read', pathName, tenant, pass))}&latency=${latency}`;
 
   return {
     connectionId: conn.id,
     label: conn.label,
     protocol: conn.protocol,
     publishUrl,
-    localReadUrl: readSrtUrl,
+    localReadUrl: readRtmpUrl,
     readSrtUrl,
   };
 }
