@@ -131,7 +131,8 @@ export function buildConnectQrForConnection(opts: {
 
   if (pubProto === 'srt') {
     const streamid = srtStreamId('publish', pathName, tenant, token);
-    const srtUrl = `srt://${host}:${srtPort}?streamid=${encodeURIComponent(streamid)}&latency=${latencyMs}`;
+    // MediaMTX/libsrt는 streamid를 URL-decode하지 않음 → percent-encode 금지
+    const srtUrl = `srt://${host}:${srtPort}?streamid=${streamid}&latency=${latencyMs}`;
     return {
       v: 1,
       app: QR_APP_ID,
