@@ -1,0 +1,25 @@
+# 에이전트·인덱스가 큰 산출물/의존성을 읽지 않게 한다 (토큰·디스크 낭비 방지)
+EXE/
+node_modules/
+.next/
+out/
+dist/
+build/
+.dart_tool/
+desktop-dist/
+release/
+.gradle/
+Pods/
+.pio/
+DerivedData/
+Vendor/
+android/.gradle/
+ios/Pods/
+**/*.ipa
+**/*.apk
+**/*.aab
+**/*.dmg
+**/*.pkg
+**/*.app/
+**/*.xcarchive/
+
