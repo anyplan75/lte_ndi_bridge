@@ -157,6 +157,8 @@ export class BridgeController {
     this.syncChannelShells();
     this.persistSettings();
     this.push();
+    // latencyMs 단독 변경은 ffmpeg/SRT 재시작하지 않음(Direct 무관·Relay는 다음 재연결부터 반영).
+    // 카드 전체 리마운트/메트릭 깜빡임은 렌더러 soft-patch로 막음.
     if (wasRunning && (partial.mode || partial.connections)) {
       void this.restartRunners();
     }

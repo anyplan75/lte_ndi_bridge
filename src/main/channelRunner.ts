@@ -35,6 +35,11 @@ const NDI_W = 1280;
 const NDI_H = 720;
 /** MediaMTX reader too slow 완화: 디코드 목표 15fps (UI·OBS용으로 충분) */
 const NDI_FPS = 15;
+/**
+ * 카드 JPEG 프리뷰 최소 간격(ms).
+ * 1500ms는 움직임이 스틸컷처럼 보임. 비동기·previewBusy로 stdout 적체는 막으면서 ~2.5fps.
+ */
+const PREVIEW_INTERVAL_MS = 400;
 
 /**
  * MediaMTX SRT/RTMP read → ffmpeg decode → NDI (koffi + Processing.NDI.Lib).
@@ -57,12 +62,14 @@ export class ChannelRunner {
   /** MediaMTX에 게시자가 있으면 true — ffmpeg 재시작만으로 재연결 LED로 떨어지지 않음 */
   private publisherReady = false;
   /**
-   * 로컬 읽기: Cam은 RTMP/FLV 원본이므로 RTMP 우선.
-   * RTSP 재먹싱은 키프레임·SPS 누락 시 demux I/O 오류가 나기 쉽다. 실패 시 RTSP로 폴백.
+   * 로컬 읽기: RTSP/TCP 우선(MediaMTX 재먹싱 · Cam RTMP 게시와 큐 경쟁 적음).
+   * 연속 실패 시에만 RTMP(FLV)로 폴백.
    */
-  private preferRtspPull = false;
+  private preferRtspPull = true;
   private pullFailStreak = 0;
   private lastPreviewAt = 0;
+  /** JPEG 프리뷰 인코딩 중이면 스킵 — 메인 스레드 정체→stdout 적체→Cam RST 방지 */
+  private previewBusy = false;
 
   constructor(
     readonly id: ChannelId,
@@ -158,17 +165,31 @@ export class ChannelRunner {
 
   /** ffmpeg/SRT만 종료. NDI 송신기는 유지(다른 PC discovery 유지). */
   private killDecode(): void {
-    for (const p of [this.ffProc, this.srtProc]) {
-      if (!p) continue;
+    const procs = [this.ffProc, this.srtProc].filter(Boolean) as ChildProcess[];
+    this.ffProc = null;
+    this.srtProc = null;
+    this.frameBuf = Buffer.alloc(0);
+    for (const p of procs) {
       try {
         p.kill('SIGTERM');
       } catch {
         /* ignore */
       }
     }
-    this.ffProc = null;
-    this.srtProc = null;
-    this.frameBuf = Buffer.alloc(0);
+    // 중복 RTMP reader 방지: TERM 후 짧게 기다렸다가 살아 있으면 KILL
+    if (procs.length) {
+      setTimeout(() => {
+        for (const p of procs) {
+          if (p.exitCode == null && p.signalCode == null) {
+            try {
+              p.kill('SIGKILL');
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+      }, 250);
+    }
   }
 
   private destroyNdi(): void {
@@ -378,27 +399,33 @@ export class ChannelRunner {
       effectiveReadUrl.startsWith('udp://') ||
       effectiveReadUrl.startsWith('rtsp://')
     ) {
-      // 로컬: RTMP 우선(Cam FLV). 연속 실패 시 RTSP/TCP 폴백.
-      // probesize/analyzeduration=0 은 mid-GOP 조인 시 SPS/PPS 미탐으로
-      // `[in#0/flv] Error during demuxing: Input/output error` → 검정+메트릭만 LIVE.
+      // 로컬: RTSP/TCP 우선. demux I/O 문구는 mid-GOP보다 Cam RST(게시 끊김)일 때가 많음.
+      // rw_timeout 은 RTMP/HTTP 전용 — RTSP에 넣으면 "Option not found"로 즉시 실패.
       const pull = this.pickLocalPull(effectiveReadUrl);
+      const timeoutArgs =
+        pull.via === 'rtmp' || pull.url.startsWith('rtmp://')
+          ? (['-rw_timeout', '15000000'] as string[])
+          : [];
       const inputArgs = [
         ...pull.extraArgs,
         '-fflags',
-        'nobuffer+genpts+igndts',
+        '+genpts+igndts',
         '-flags',
         'low_delay',
-        '-rw_timeout',
-        '15000000',
+        ...timeoutArgs,
         '-probesize',
-        '5000000',
+        '2000000',
         '-analyzeduration',
-        '3000000',
+        '1000000',
         '-thread_queue_size',
         '512',
         '-i',
         pull.url,
       ];
+      this.onEvent({
+        type: 'log',
+        line: `[${this.id}] 로컬 pull ${pull.via} ← ${pull.url}`,
+      });
       this.spawnFfmpegToNdi(ffmpeg, inputArgs, gen, effectivePath);
       return;
     }
@@ -578,7 +605,7 @@ export class ChannelRunner {
             this.emitPreviewJpeg(frameCopy);
           }
           const now = Date.now();
-          if (now - this.lastPreviewAt >= 1000) {
+          if (now - this.lastPreviewAt >= PREVIEW_INTERVAL_MS) {
             this.emitPreviewJpeg(frameCopy);
           }
           if (now - lastStat >= 2000) {
@@ -633,45 +660,63 @@ export class ChannelRunner {
 
     this.ffProc.on('exit', (code) => {
       if (this.stopping || this.authFailed || gen !== this.loopGen) return;
+      const publisherCut =
+        /Input\/output error|Connection reset|Broken pipe|Server error|Immediate exit/i.test(
+          stderrBuf,
+        );
       const hint = /Library not loaded|dyld/i.test(stderrBuf)
         ? ' (dyld — 정적 ffmpeg 재배포 필요)'
-        : /too slow|buffer|Connection reset/i.test(stderrBuf)
-          ? ' (reader too slow/RST — 프레임 드롭·RTSP/TCP·폴백 적용)'
-          : !sawStream
-            ? ' (아직 게시 스트림 없음 또는 읽기 실패)'
-            : ' (게시 끊김 — NDI 유지·재연결)';
+        : /too slow|buffer/i.test(stderrBuf)
+          ? ' (reader too slow — 프레임 드롭·RTSP 유지)'
+          : publisherCut
+            ? ' (Cam/게시 RST — demux I/O는 증상, 게시 복귀 대기)'
+            : !sawStream
+              ? ' (아직 게시 스트림 없음 또는 읽기 실패)'
+              : ' (게시 끊김 — NDI 유지·재연결)';
       this.onEvent({
         type: 'log',
         line: `[${this.id}] ffmpeg 종료 code=${code}${hint}`,
       });
-      if (!sawStream) this.notePullResult(false);
+      // Cam RST로 생긴 demux I/O는 pull 프로토콜 실패로 세지 않음(RTMP↔RTSP  thrash 방지)
+      if (!sawStream && !publisherCut) this.notePullResult(false);
       this.killDecode();
-      // 게시자가 남아 있으면 LIVE 유지한 채 조용히 재시도
-      this.scheduleReconnect(sawStream ? 800 : 1500, {
+      // 게시 RST 직후 즉시 재attach하면 reader가 겹쳐 Cam이 다시 RST 됨 → 백오프
+      const delay = publisherCut ? 2500 : sawStream ? 1200 : 1800;
+      this.scheduleReconnect(delay, {
         forceLed: !this.publisherReady,
       });
     });
   }
 
-  /** BGRA 프레임 → 카드용 JPEG data URL (약 2fps) */
+  /** BGRA 프레임 → 카드용 JPEG (비동기 — stdout 드레인 막지 않음) */
   private emitPreviewJpeg(bgra: Buffer): void {
-    try {
-      const img = nativeImage.createFromBitmap(bgra, {
-        width: NDI_W,
-        height: NDI_H,
-      });
-      if (img.isEmpty()) return;
-      const thumb = img.resize({ width: 480, height: 270, quality: 'better' });
-      const jpeg = thumb.toJPEG(55);
-      if (!jpeg.length) return;
-      this.lastPreviewAt = Date.now();
-      this.onEvent({
-        type: 'preview',
-        jpeg: `data:image/jpeg;base64,${jpeg.toString('base64')}`,
-      });
-    } catch {
-      /* 프리뷰 실패는 NDI 송출과 무관 */
-    }
+    if (this.previewBusy) return;
+    const now = Date.now();
+    if (now - this.lastPreviewAt < PREVIEW_INTERVAL_MS) return;
+    this.previewBusy = true;
+    this.lastPreviewAt = now;
+    const frameCopy = Buffer.from(bgra);
+    setImmediate(() => {
+      try {
+        const img = nativeImage.createFromBitmap(frameCopy, {
+          width: NDI_W,
+          height: NDI_H,
+        });
+        if (img.isEmpty()) return;
+        // 작은 썸네일·낮은 품질로 인코딩 부담↓ (메인 스레드 정체→Cam RST 방지)
+        const thumb = img.resize({ width: 320, height: 180, quality: 'good' });
+        const jpeg = thumb.toJPEG(42);
+        if (!jpeg.length) return;
+        this.onEvent({
+          type: 'preview',
+          jpeg: `data:image/jpeg;base64,${jpeg.toString('base64')}`,
+        });
+      } catch {
+        /* 프리뷰 실패는 NDI 송출과 무관 */
+      } finally {
+        this.previewBusy = false;
+      }
+    });
   }
 
   /** MediaMTX API로 게시 수신 비트레이트(kbps) 갱신 */
