@@ -35,6 +35,11 @@ const NDI_W = 1280;
 const NDI_H = 720;
 /** MediaMTX reader too slow 완화: 디코드 목표 15fps (UI·OBS용으로 충분) */
 const NDI_FPS = 15;
+/**
+ * 카드 JPEG 프리뷰 최소 간격(ms).
+ * 1500ms는 움직임이 스틸컷처럼 보임. 비동기·previewBusy로 stdout 적체는 막으면서 ~2.5fps.
+ */
+const PREVIEW_INTERVAL_MS = 400;
 
 /**
  * MediaMTX SRT/RTMP read → ffmpeg decode → NDI (koffi + Processing.NDI.Lib).
@@ -600,7 +605,7 @@ export class ChannelRunner {
             this.emitPreviewJpeg(frameCopy);
           }
           const now = Date.now();
-          if (now - this.lastPreviewAt >= 1500) {
+          if (now - this.lastPreviewAt >= PREVIEW_INTERVAL_MS) {
             this.emitPreviewJpeg(frameCopy);
           }
           if (now - lastStat >= 2000) {
@@ -683,11 +688,11 @@ export class ChannelRunner {
     });
   }
 
-  /** BGRA 프레임 → 카드용 JPEG (비동기·저빈도 — stdout 드레인 막지 않음) */
+  /** BGRA 프레임 → 카드용 JPEG (비동기 — stdout 드레인 막지 않음) */
   private emitPreviewJpeg(bgra: Buffer): void {
     if (this.previewBusy) return;
     const now = Date.now();
-    if (now - this.lastPreviewAt < 1500) return;
+    if (now - this.lastPreviewAt < PREVIEW_INTERVAL_MS) return;
     this.previewBusy = true;
     this.lastPreviewAt = now;
     const frameCopy = Buffer.from(bgra);
@@ -698,8 +703,9 @@ export class ChannelRunner {
           height: NDI_H,
         });
         if (img.isEmpty()) return;
+        // 작은 썸네일·낮은 품질로 인코딩 부담↓ (메인 스레드 정체→Cam RST 방지)
         const thumb = img.resize({ width: 320, height: 180, quality: 'good' });
-        const jpeg = thumb.toJPEG(40);
+        const jpeg = thumb.toJPEG(42);
         if (!jpeg.length) return;
         this.onEvent({
           type: 'preview',
