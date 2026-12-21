@@ -357,9 +357,18 @@ export class BridgeController {
       () => this.settings.latencyMs,
       (ev) => {
         if (ev.type === 'led') {
-          this.channels[id] = { ...this.channels[id]!, led: ev.led };
+          const next = { ...this.channels[id]!, led: ev.led };
+          if (ev.led === 'idle') next.previewJpeg = undefined;
+          this.channels[id] = next;
         } else if (ev.type === 'stats') {
           this.channels[id] = { ...this.channels[id]!, stats: ev.stats };
+        } else if (ev.type === 'preview') {
+          this.channels[id] = { ...this.channels[id]!, previewJpeg: ev.jpeg };
+        } else if (ev.type === 'clear_error') {
+          const cur = this.channels[id]!;
+          if (cur.lastError) {
+            this.channels[id] = { ...cur, lastError: undefined };
+          }
         } else if (ev.type === 'path_remap') {
           // Cam이 cam 등으로 게시하면 카드 path를 맞춰 QR·표시 일치
           const cur = this.settings.connections.find((c) => c.id === id);

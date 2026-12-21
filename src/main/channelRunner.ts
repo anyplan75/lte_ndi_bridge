@@ -1,4 +1,5 @@
 import { ChildProcess, spawn, spawnSync } from 'child_process';
+import { nativeImage } from 'electron';
 import type { ChannelId, ChannelLed, ChannelStats, LatencyMs } from '../shared/types';
 import { resolveBinary } from './paths';
 import { NdiBgraSender, ndiAvailable, prependNdiLibDir } from './ndiSend';
@@ -19,6 +20,10 @@ export type RunnerEvent =
   | { type: 'stats'; stats: ChannelStats }
   | { type: 'auth_failed'; message: string }
   | { type: 'log'; line: string }
+  /** 카드에 실제 영상 썸네일 (JPEG data URL) */
+  | { type: 'preview'; jpeg: string }
+  /** 디코드 성공 시 카드 에러 문구 제거 */
+  | { type: 'clear_error' }
   /** Direct: Cam이 다른 path(예: cam)로 게시하면 카드 path를 맞춤 */
   | { type: 'path_remap'; from: string; to: string };
 
@@ -51,9 +56,13 @@ export class ChannelRunner {
   private loopGen = 0;
   /** MediaMTX에 게시자가 있으면 true — ffmpeg 재시작만으로 재연결 LED로 떨어지지 않음 */
   private publisherReady = false;
-  /** RTSP 실패가 반복되면 RTMP로 폴백 */
-  private preferRtspPull = true;
+  /**
+   * 로컬 읽기: Cam은 RTMP/FLV 원본이므로 RTMP 우선.
+   * RTSP 재먹싱은 키프레임·SPS 누락 시 demux I/O 오류가 나기 쉽다. 실패 시 RTSP로 폴백.
+   */
+  private preferRtspPull = false;
   private pullFailStreak = 0;
+  private lastPreviewAt = 0;
 
   constructor(
     readonly id: ChannelId,
@@ -369,22 +378,24 @@ export class ChannelRunner {
       effectiveReadUrl.startsWith('udp://') ||
       effectiveReadUrl.startsWith('rtsp://')
     ) {
-      // 로컬: RTSP/TCP 우선(reader too slow 완화). 연속 실패 시 RTMP 폴백.
+      // 로컬: RTMP 우선(Cam FLV). 연속 실패 시 RTSP/TCP 폴백.
+      // probesize/analyzeduration=0 은 mid-GOP 조인 시 SPS/PPS 미탐으로
+      // `[in#0/flv] Error during demuxing: Input/output error` → 검정+메트릭만 LIVE.
       const pull = this.pickLocalPull(effectiveReadUrl);
       const inputArgs = [
         ...pull.extraArgs,
         '-fflags',
-        'nobuffer+discardcorrupt+genpts',
+        'nobuffer+genpts+igndts',
         '-flags',
         'low_delay',
         '-rw_timeout',
-        '5000000',
+        '15000000',
         '-probesize',
-        '32768',
+        '5000000',
         '-analyzeduration',
-        '0',
+        '3000000',
         '-thread_queue_size',
-        '64',
+        '512',
         '-i',
         pull.url,
       ];
@@ -545,7 +556,8 @@ export class ChannelRunner {
         const frame = this.frameBuf.subarray(0, frameBytes);
         this.frameBuf = this.frameBuf.subarray(frameBytes);
         try {
-          this.ndi.sendFrame(Buffer.from(frame));
+          const frameCopy = Buffer.from(frame);
+          this.ndi.sendFrame(frameCopy);
           frames += 1;
           if (!sawStream) {
             sawStream = true;
@@ -557,13 +569,18 @@ export class ChannelRunner {
               fps: NDI_FPS,
               bitrateKbps: this.stats.bitrateKbps || 0,
             };
+            this.onEvent({ type: 'clear_error' });
             this.onEvent({ type: 'stats', stats: this.stats });
             this.onEvent({
               type: 'log',
               line: `[${this.id}] NDI 프레임 송출 중 — OBS/다른 PC에서 "${this.ndiName}" (같은 LAN·방화벽 허용)`,
             });
+            this.emitPreviewJpeg(frameCopy);
           }
           const now = Date.now();
+          if (now - this.lastPreviewAt >= 1000) {
+            this.emitPreviewJpeg(frameCopy);
+          }
           if (now - lastStat >= 2000) {
             const elapsed = Math.max(1, now - lastStat);
             const fps = Math.round((frames * 1000) / elapsed);
@@ -634,6 +651,27 @@ export class ChannelRunner {
         forceLed: !this.publisherReady,
       });
     });
+  }
+
+  /** BGRA 프레임 → 카드용 JPEG data URL (약 2fps) */
+  private emitPreviewJpeg(bgra: Buffer): void {
+    try {
+      const img = nativeImage.createFromBitmap(bgra, {
+        width: NDI_W,
+        height: NDI_H,
+      });
+      if (img.isEmpty()) return;
+      const thumb = img.resize({ width: 480, height: 270, quality: 'better' });
+      const jpeg = thumb.toJPEG(55);
+      if (!jpeg.length) return;
+      this.lastPreviewAt = Date.now();
+      this.onEvent({
+        type: 'preview',
+        jpeg: `data:image/jpeg;base64,${jpeg.toString('base64')}`,
+      });
+    } catch {
+      /* 프리뷰 실패는 NDI 송출과 무관 */
+    }
   }
 
   /** MediaMTX API로 게시 수신 비트레이트(kbps) 갱신 */

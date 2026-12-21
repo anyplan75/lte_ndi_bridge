@@ -287,8 +287,14 @@ function cameraCard(
       </div>
     </div>
     <div class="cam-preview-row">
-      <div class="cam-preview ${liveUi ? 'live' : ''}">
-        ${liveUi ? '' : `<span class="preview-label">${c.enabled ? '신호 대기' : 'NDI 꺼짐'}</span>`}
+      <div class="cam-preview ${liveUi ? 'live' : ''}${ch?.previewJpeg ? ' has-frame' : ''}">
+        ${
+          ch?.previewJpeg
+            ? `<img class="preview-frame" data-preview="${esc(c.id)}" src="${ch.previewJpeg}" alt="" />`
+            : liveUi
+              ? `<span class="preview-label">디코드 중…</span>`
+              : `<span class="preview-label">${c.enabled ? '신호 대기' : 'NDI 꺼짐'}</span>`
+        }
       </div>
       <div class="audio-meter ${liveUi ? 'on' : ''}" aria-hidden="true">
         ${Array.from({ length: 8 }, (_, i) => {
@@ -970,9 +976,51 @@ async function boot(): Promise<void> {
   }
   render();
   window.lteBridge.onUpdate((s) => {
+    const prev = snap;
     snap = s;
+    // 프리뷰 JPEG만 바뀐 푸시는 img.src 패치 — 전체 리렌더 깜빡임 방지
+    if (prev && previewOnlyUpdate(prev, s)) {
+      for (const [id, ch] of Object.entries(s.channels)) {
+        const jpeg = ch.previewJpeg;
+        if (!jpeg) continue;
+        const img = document.querySelector(
+          `img.preview-frame[data-preview="${CSS.escape(id)}"]`,
+        ) as HTMLImageElement | null;
+        if (img) {
+          img.src = jpeg;
+        } else {
+          render();
+          return;
+        }
+      }
+      return;
+    }
     render();
   });
+}
+
+/** 채널 previewJpeg 외 필드가 같으면 true */
+function previewOnlyUpdate(a: BridgeSnapshot, b: BridgeSnapshot): boolean {
+  if (a.settings !== b.settings && JSON.stringify(a.settings) !== JSON.stringify(b.settings)) {
+    return false;
+  }
+  if (a.authBanner !== b.authBanner || a.localRelayRunning !== b.localRelayRunning) return false;
+  if (JSON.stringify(a.network) !== JSON.stringify(b.network)) return false;
+  const ids = new Set([...Object.keys(a.channels), ...Object.keys(b.channels)]);
+  for (const id of ids) {
+    const x = a.channels[id];
+    const y = b.channels[id];
+    if (!x || !y) return false;
+    if (x.led !== y.led || x.lastError !== y.lastError || x.path !== y.path) return false;
+    if (
+      x.stats.resolution !== y.stats.resolution ||
+      x.stats.fps !== y.stats.fps ||
+      x.stats.bitrateKbps !== y.stats.bitrateKbps
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void boot();
