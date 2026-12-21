@@ -34,7 +34,7 @@ export function srtStreamId(
 }
 
 function relayPath(settings: AppSettings, conn: BridgeConnection): string {
-  const tenant = settings.tenantId.trim() || 'TENANT';
+  const tenant = settings.tenantId.trim() || '_';
   return `live/${tenant}/${conn.path}`;
 }
 
@@ -63,14 +63,19 @@ export function buildConnectionUrls(
   }
 
   const { host, srtPort, rtmpPort } = resolveRelayHost(settings);
-  const tenant = settings.tenantId.trim() || 'TENANT';
-  const pass = settings.token || 'TOKEN';
+  const tenant = settings.tenantId.trim();
+  const pass = settings.token.trim();
   const pathName = relayPath(settings, conn);
-  const publishUrl =
-    conn.protocol === 'srt'
+  // 토큰 없으면 자리표시자 URL을 만들지 않음(Cam이 TENANT/TOKEN으로 오인 연결하지 않게)
+  const credsOk = Boolean(tenant && pass);
+  const publishUrl = !credsOk
+    ? ''
+    : conn.protocol === 'srt'
       ? `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('publish', pathName, tenant, pass))}&latency=${latency}`
       : `rtmp://${host}:${rtmpPort}/${pathName}?user=${encodeURIComponent(tenant)}&pass=${encodeURIComponent(pass)}`;
-  const readSrtUrl = `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('read', pathName, tenant, pass))}&latency=${latency}`;
+  const readSrtUrl = !credsOk
+    ? ''
+    : `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('read', pathName, tenant, pass))}&latency=${latency}`;
 
   return {
     connectionId: conn.id,

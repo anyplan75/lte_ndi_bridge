@@ -23,6 +23,11 @@ export interface ChannelState {
   led: ChannelLed;
   stats: ChannelStats;
   lastError?: string;
+  /**
+   * 카드 미리보기 JPEG data URL (data:image/jpeg;base64,…).
+   * NDI 프레임이 실제로 디코드될 때만 채워짐 — kbps만 LIVE인 검정 화면과 구분.
+   */
+  previewJpeg?: string;
   /** UI용 */
   label?: string;
   deviceType?: DeviceTypeId;

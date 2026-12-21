@@ -12,9 +12,15 @@ unset CSC_NAME CSC_LINK CSC_KEY_PASSWORD || true
 APP="${APP:-$ROOT/release/mas-arm64/LTE-NDI-Bridge.app}"
 PROF_MAIN="$ROOT/build/mac_app_store.provisionprofile"
 PROF_DIR="$ROOT/build/helper-profiles"
-IDENT_APP="3rd Party Mac Developer Application: JUN CHO (ZJYZ656BL8)"
+# MacBook 등: "3rd Party Mac Developer Application" 없으면 Apple Distribution 사용
+if security find-identity -v -p codesigning 2>/dev/null | grep -q '3rd Party Mac Developer Application: JUN CHO'; then
+  IDENT_APP="3rd Party Mac Developer Application: JUN CHO (ZJYZ656BL8)"
+else
+  IDENT_APP="Apple Distribution: JUN CHO (ZJYZ656BL8)"
+fi
 IDENT_INST="3rd Party Mac Developer Installer: JUN CHO (ZJYZ656BL8)"
 TEAM="ZJYZ656BL8"
+echo "IDENT_APP=$IDENT_APP"
 BUNDLE="com.anyplan.lte-ndi-bridge"
 PKG="$ROOT/release/LTE-NDI-Bridge-0.1.0-mas-arm64.pkg"
 BUILD_VERSION="${BUILD_VERSION:-}"

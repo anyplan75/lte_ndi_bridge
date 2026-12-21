@@ -36,6 +36,7 @@ declare global {
       updateConnection: (id: string, patch: Partial<BridgeConnection>) => Promise<BridgeSnapshot>;
       removeConnection: (id: string) => Promise<BridgeSnapshot>;
       selectConnection: (id: string) => Promise<BridgeSnapshot>;
+      refreshNetwork: () => Promise<BridgeSnapshot>;
       onUpdate: (cb: (s: BridgeSnapshot) => void) => () => void;
       copyText: (text: string) => Promise<void>;
     };
@@ -52,6 +53,8 @@ let modalConnId: string | null = null;
 let qrDataUrl = '';
 let qrJson = '';
 let qrPublishUrl = '';
+let qrNote = '';
+let qrModeLabel = '';
 let qrHostChoice: QrHostChoice = 'lan';
 let qrCustomHost = '';
 let addDraft = { label: '', ndiName: '' };
@@ -71,15 +74,20 @@ function findConn(id: string | null): BridgeConnection | null {
   return snap.settings.connections.find((c) => c.id === id) || null;
 }
 
-function ledLabel(led: ChannelLed): string {
-  if (led === 'streaming') return 'LIVE';
+/** 메트릭이 살아 있으면 프리뷰·배지를 LIVE로 (ffmpeg 재기동 중 재연결 LED에 stuck 방지) */
+function hasSignal(led: ChannelLed, bitrateKbps: number): boolean {
+  return led === 'streaming' || bitrateKbps > 0;
+}
+
+function ledLabel(led: ChannelLed, bitrateKbps = 0): string {
+  if (hasSignal(led, bitrateKbps)) return 'LIVE';
   if (led === 'reconnecting') return '재연결 중';
   if (led === 'auth_failed') return '오류';
   return '대기';
 }
 
-function badgeClass(led: ChannelLed): string {
-  if (led === 'streaming') return 'badge live';
+function badgeClass(led: ChannelLed, bitrateKbps = 0): string {
+  if (hasSignal(led, bitrateKbps)) return 'badge live';
   if (led === 'reconnecting') return 'badge reconnect';
   if (led === 'auth_failed') return 'badge error';
   return 'badge';
@@ -88,8 +96,8 @@ function badgeClass(led: ChannelLed): string {
 /** 신호 품질 → 카드 테두리 */
 function signalClass(led: ChannelLed, bitrateKbps: number, running: boolean, enabled: boolean): string {
   if (!enabled) return '';
-  if (led === 'streaming' && bitrateKbps > 0) return 'signal-ok';
-  if (led === 'streaming') return 'signal-warn';
+  if (hasSignal(led, bitrateKbps) && bitrateKbps > 0) return 'signal-ok';
+  if (hasSignal(led, bitrateKbps)) return 'signal-warn';
   if (led === 'reconnecting') return 'signal-warn';
   if (led === 'auth_failed') return 'signal-err';
   if (running) return 'signal-warn';
@@ -143,6 +151,8 @@ async function buildQrFor(conn: BridgeConnection): Promise<void> {
       conn.recommendedBitrateKbps ?? product.bridgeDefaults.recommendedBitrateKbps,
   });
   qrJson = qrToJson(payload);
+  qrNote = payload.note || '';
+  qrModeLabel = payload.mode === 'direct' ? 'Direct LAN' : 'Relay';
   try {
     const j = JSON.parse(qrJson) as { rtmpUrl?: string; srtUrl?: string };
     qrPublishUrl = j.rtmpUrl || j.srtUrl || '';
@@ -167,6 +177,8 @@ function closeModal(): void {
   qrDataUrl = '';
   qrJson = '';
   qrPublishUrl = '';
+  qrNote = '';
+  qrModeLabel = '';
 }
 
 function flash(msg: string): void {
@@ -248,7 +260,8 @@ function cameraCard(
 ): string {
   const led = ch?.led || 'idle';
   const stats = ch?.stats || { resolution: '—', fps: 0, bitrateKbps: 0 };
-  const levels = meterLevels(led, stats.bitrateKbps);
+  const liveUi = hasSignal(led, stats.bitrateKbps);
+  const levels = meterLevels(liveUi ? 'streaming' : led, stats.bitrateKbps);
   const signal = signalClass(led, stats.bitrateKbps, running, c.enabled);
   const res =
     stats.resolution && stats.resolution !== '—'
@@ -263,7 +276,7 @@ function cameraCard(
   <article class="cam-card ${signal}">
     <div class="cam-card-top">
       <div class="min-w-0">
-        <div class="${badgeClass(led)}"><span class="dot"></span>${ledLabel(led)}</div>
+        <div class="${badgeClass(led, stats.bitrateKbps)}"><span class="dot"></span>${ledLabel(led, stats.bitrateKbps)}</div>
         <div class="cam-title mt-1 truncate">${esc(c.label)}</div>
         <div class="cam-ndi truncate">${esc(c.ndiName)}</div>
       </div>
@@ -274,10 +287,16 @@ function cameraCard(
       </div>
     </div>
     <div class="cam-preview-row">
-      <div class="cam-preview ${led === 'streaming' ? 'live' : ''}">
-        ${led === 'streaming' ? '' : `<span class="preview-label">${c.enabled ? '신호 대기' : 'NDI 꺼짐'}</span>`}
+      <div class="cam-preview ${liveUi ? 'live' : ''}${ch?.previewJpeg ? ' has-frame' : ''}">
+        ${
+          ch?.previewJpeg
+            ? `<img class="preview-frame" data-preview="${esc(c.id)}" src="${ch.previewJpeg}" alt="" />`
+            : liveUi
+              ? `<span class="preview-label">디코드 중…</span>`
+              : `<span class="preview-label">${c.enabled ? '신호 대기' : 'NDI 꺼짐'}</span>`
+        }
       </div>
-      <div class="audio-meter ${led === 'streaming' ? 'on' : ''}" aria-hidden="true">
+      <div class="audio-meter ${liveUi ? 'on' : ''}" aria-hidden="true">
         ${Array.from({ length: 8 }, (_, i) => {
           const on = i < levels;
           const warn = i >= 6;
@@ -294,6 +313,11 @@ function cameraCard(
       <span>|</span>
       <span><b>${latencyMs}</b> ms</span>
     </div>
+    ${
+      ch?.lastError && !liveUi
+        ? `<div class="text-[11px] text-amber-400/90 mt-1 truncate" title="${esc(ch.lastError)}">${esc(ch.lastError)}</div>`
+        : ''
+    }
     <div class="cam-footer">
       <label class="ndi-toggle">
         <input type="checkbox" data-ndi="${esc(c.id)}" ${c.enabled ? 'checked' : ''} />
@@ -430,21 +454,42 @@ function addModal(): string {
 function qrModal(): string {
   const conn = findConn(modalConnId);
   if (!conn) return '';
+  const fallbackNote = qrNote.includes('토큰 없음');
   return `
   <div class="modal-backdrop" data-close-modal>
     <div class="modal" role="dialog" aria-label="QR 연결">
       <h2>QR 연결</h2>
-      <p class="sub">${esc(conn.label)} · ${esc(conn.ndiName)}</p>
+      <p class="sub">${esc(conn.label)} · ${esc(conn.ndiName)} · ${esc(qrModeLabel || modeOf(snap!.settings))}</p>
+      ${
+        fallbackNote
+          ? `<div class="banner" style="margin-bottom:10px">Relay 토큰이 없어 Direct LAN QR로 표시합니다. 현장은 Direct가 기본입니다.</div>`
+          : ''
+      }
+      ${
+        conn.deviceType !== 'iphone' &&
+        conn.deviceType !== 'galaxy' &&
+        conn.deviceType !== 'android-phone'
+          ? `<div class="banner" style="margin-bottom:10px">Cam Sender는 <b>iPhone/Galaxy</b> 카드 QR을 스캔하세요. 이 QR은 ${esc(conn.label)} 장비용입니다.</div>`
+          : ''
+      }
+      ${
+        snap!.network.lanIp
+          ? `<p class="text-xs text-mute mb-2">브리지 LAN: <b class="text-white">${esc(snap!.network.lanIp)}</b>${
+              snap!.settings.running ? '' : ' · MediaMTX가 떠 있으면「전체 시작」전에도 송출 가능'
+            }</p>`
+          : `<div class="banner" style="margin-bottom:10px">LAN IP를 못 찾았습니다. Wi‑Fi/유선 연결을 확인하세요.</div>`
+      }
       <div class="qr-box">
         ${qrDataUrl ? `<img src="${qrDataUrl}" alt="연결 QR" />` : `<span class="text-mute text-xs">생성 중…</span>`}
       </div>
       ${
         qrPublishUrl
           ? `<p class="text-xs font-mono text-mute break-all mb-2">${esc(qrPublishUrl)}</p>`
-          : ''
+          : `<p class="text-xs text-mute mb-2">유효한 게시 URL이 없습니다. Direct로 바꾸거나 Relay 토큰을 입력하세요.</p>`
       }
+      ${qrNote && !fallbackNote ? `<p class="text-xs text-mute mb-2">${esc(qrNote)}</p>` : ''}
       <div class="modal-actions" style="justify-content:space-between">
-        <button type="button" class="btn" id="btn-copy-url">주소 복사</button>
+        <button type="button" class="btn" id="btn-copy-url" ${qrPublishUrl ? '' : 'disabled'}>주소 복사</button>
         <button type="button" class="btn" data-close-modal>닫기</button>
       </div>
       <details class="adv-block">
@@ -537,6 +582,11 @@ function bind(): void {
       const top = (el as HTMLElement).dataset.top as 'direct' | 'relay';
       const mode: BridgeMode = top === 'direct' ? 'direct' : 'relay-default';
       snap = await window.lteBridge.updateSettings({ mode });
+      snap = await window.lteBridge.refreshNetwork();
+      if (modal === 'qr' && modalConnId) {
+        const conn = findConn(modalConnId);
+        if (conn) await buildQrFor(conn);
+      }
       render();
     });
   });
@@ -585,10 +635,13 @@ function bind(): void {
       const id = (el as HTMLElement).dataset.qr!;
       const conn = findConn(id);
       if (!conn) return;
+      // 전체 시작 전이어도 LAN IP가 QR에 맞게 들어가도록 먼저 갱신
+      snap = await window.lteBridge.refreshNetwork();
       snap = await window.lteBridge.selectConnection(id);
       modalConnId = id;
       modal = 'qr';
-      await buildQrFor(conn);
+      const fresh = findConn(id) || conn;
+      await buildQrFor(fresh);
       render();
     });
   });
@@ -676,18 +729,25 @@ function bind(): void {
   });
 
   document.getElementById('btn-add-confirm')?.addEventListener('click', async () => {
-    const baseType = (snap!.settings.lastDeviceTypeId || 'iphone') as DeviceTypeId;
+    // 현장 Cam 기본은 iPhone RTMP. lastDeviceType이 LiveU여도 폰 path를 씀.
+    const last = snap!.settings.lastDeviceTypeId;
+    const phoneTypes = new Set(['iphone', 'galaxy', 'android-phone']);
+    const baseType = (phoneTypes.has(last || '') ? last : 'iphone') as DeviceTypeId;
     const label = addDraft.label.trim() || 'CAM';
     const ndiName = addDraft.ndiName.trim() || `${label}-IN`;
-    // path는 라벨 기반 자동 · 프리셋 프로토콜/해상도 유지
-    const pathBase = label
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || 'cam';
+    const preset = getProduct(baseType);
+    // 폰 카드는 프리셋 path 유지(라벨 CAM → path cam 금지). Cam QR·MediaMTX·NDI가 어긋남.
+    const isPhone = phoneTypes.has(baseType);
+    const path = isPhone
+      ? preset.bridgeDefaults.path
+      : label
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') || 'custom';
     snap = await window.lteBridge.addConnection(baseType, {
       label,
       ndiName,
-      path: pathBase,
+      path,
     });
     closeModal();
     render();
@@ -892,6 +952,7 @@ async function ensureBridge(): Promise<void> {
       settings = { ...settings, selectedConnectionId: id };
       return push();
     },
+    refreshNetwork: async () => push(),
     onUpdate: (cb) => {
       listeners.push(cb);
       return () => {
@@ -915,9 +976,51 @@ async function boot(): Promise<void> {
   }
   render();
   window.lteBridge.onUpdate((s) => {
+    const prev = snap;
     snap = s;
+    // 프리뷰 JPEG만 바뀐 푸시는 img.src 패치 — 전체 리렌더 깜빡임 방지
+    if (prev && previewOnlyUpdate(prev, s)) {
+      for (const [id, ch] of Object.entries(s.channels)) {
+        const jpeg = ch.previewJpeg;
+        if (!jpeg) continue;
+        const img = document.querySelector(
+          `img.preview-frame[data-preview="${CSS.escape(id)}"]`,
+        ) as HTMLImageElement | null;
+        if (img) {
+          img.src = jpeg;
+        } else {
+          render();
+          return;
+        }
+      }
+      return;
+    }
     render();
   });
+}
+
+/** 채널 previewJpeg 외 필드가 같으면 true */
+function previewOnlyUpdate(a: BridgeSnapshot, b: BridgeSnapshot): boolean {
+  if (a.settings !== b.settings && JSON.stringify(a.settings) !== JSON.stringify(b.settings)) {
+    return false;
+  }
+  if (a.authBanner !== b.authBanner || a.localRelayRunning !== b.localRelayRunning) return false;
+  if (JSON.stringify(a.network) !== JSON.stringify(b.network)) return false;
+  const ids = new Set([...Object.keys(a.channels), ...Object.keys(b.channels)]);
+  for (const id of ids) {
+    const x = a.channels[id];
+    const y = b.channels[id];
+    if (!x || !y) return false;
+    if (x.led !== y.led || x.lastError !== y.lastError || x.path !== y.path) return false;
+    if (
+      x.stats.resolution !== y.stats.resolution ||
+      x.stats.fps !== y.stats.fps ||
+      x.stats.bitrateKbps !== y.stats.bitrateKbps
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void boot();
