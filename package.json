@@ -101,7 +101,7 @@
         "ElectronTeamID": "ZJYZ656BL8",
         "ITSAppUsesNonExemptEncryption": false
       },
-      "identity": "JUN CHO (ZJYZ656BL8)"
+      "identity": "Apple Distribution: JUN CHO (ZJYZ656BL8)"
     },
     "dmg": {
       "artifactName": "LTE-NDI-Bridge-${version}-mac-${arch}.dmg"
