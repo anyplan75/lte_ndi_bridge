@@ -14,13 +14,19 @@ import {
 } from '../shared/devicePresets';
 import {
   DEFAULT_SETTINGS,
+  LAN_UNSUPPORTED_KO,
   type AppSettings,
   type BridgeMode,
   type BridgeSnapshot,
   type ChannelLed,
   type LatencyMs,
 } from '../shared/types';
-import { buildConnectQrForConnection, qrToJson, type QrHostChoice } from '../shared/qrSchema';
+import {
+  buildConnectQrForConnection,
+  qrToJson,
+  relayCredentialsReady,
+  type QrHostChoice,
+} from '../shared/qrSchema';
 
 declare global {
   interface Window {
@@ -55,7 +61,7 @@ let qrJson = '';
 let qrPublishUrl = '';
 let qrNote = '';
 let qrModeLabel = '';
-let qrHostChoice: QrHostChoice = 'lan';
+let qrHostChoice: QrHostChoice = 'custom';
 let qrCustomHost = '';
 let addDraft = { label: '', ndiName: '' };
 let cardPresetCompany: CompanyId = 'apple';
@@ -152,7 +158,7 @@ async function buildQrFor(conn: BridgeConnection): Promise<void> {
   });
   qrJson = qrToJson(payload);
   qrNote = payload.note || '';
-  qrModeLabel = payload.mode === 'direct' ? 'Direct LAN' : 'Relay';
+  qrModeLabel = '외부 Relay';
   try {
     const j = JSON.parse(qrJson) as { rtmpUrl?: string; srtUrl?: string };
     qrPublishUrl = j.rtmpUrl || j.srtUrl || '';
@@ -204,8 +210,8 @@ function render(): void {
     <div class="bc-header-left">
       <span class="bc-brand">LTE-NDI Bridge</span>
       <div class="bc-seg" id="mode-seg">
-        <button type="button" data-top="direct" class="${topMode === 'direct' ? 'active' : ''}">Direct</button>
-        <button type="button" data-top="relay" class="${topMode === 'relay' ? 'active' : ''}">Relay</button>
+        <button type="button" data-top="relay" class="active" title="외부 LTE/5G Relay 전용">외부 Relay</button>
+        <button type="button" data-top="direct" class="" title="${esc(LAN_UNSUPPORTED_KO)}">LAN(비권장)</button>
       </div>
     </div>
     <div class="bc-header-center">
@@ -232,7 +238,7 @@ function render(): void {
   ${
     snap.authBanner
       ? `<div class="banner" style="margin-top:10px">${esc(snap.authBanner)}</div>`
-      : ''
+      : `<p class="text-xs text-mute" style="margin:8px 16px 0">외부 LTE·5G·외부망 Relay 전용 · 같은 Wi‑Fi면 NDI를 쓰세요</p>`
   }
 
   <main class="bc-main">
@@ -348,50 +354,36 @@ function serverModal(): string {
       <h2>서버 설정</h2>
       <p class="sub">호스트·계정·모드 세부 설정</p>
 
-      ${
-        topMode === 'relay'
-          ? `
-        <div class="bc-seg mb-3" id="relay-sub">
-          <button type="button" data-relay="relay-default" class="${st.mode === 'relay-default' ? 'active' : ''}">기본(Oracle)</button>
-          <button type="button" data-relay="relay-custom" class="${st.mode === 'relay-custom' ? 'active' : ''}">전용 서버</button>
-        </div>
-        <div class="row-2">
-          <label class="field">테넌트 ID
-            <input id="tenant" value="${esc(st.tenantId)}" placeholder="demo_user" autocomplete="off" />
-          </label>
-          <label class="field">토큰
-            <input id="token" type="password" value="${esc(st.token)}" placeholder="구독 토큰" autocomplete="off" />
-          </label>
-        </div>
-        ${
-          st.mode === 'relay-custom'
-            ? `
-          <label class="field">서버 호스트
-            <input id="customHost" value="${esc(st.customHost)}" />
-          </label>
-          <div class="row-2">
-            <label class="field">SRT 포트
-              <input id="customSrt" type="number" value="${st.customSrtPort}" />
-            </label>
-            <label class="field">RTMP 포트
-              <input id="customRtmp" type="number" value="${st.customRtmpPort}" />
-            </label>
-          </div>`
-            : `<p class="text-xs text-mute mb-2">기본 Relay: ${esc(snap!.urls.advertiseHost)}</p>`
-        }`
-          : `
-        <p class="text-xs text-mute mb-2">LAN ${esc(net.lanIp || '—')} · Tailscale ${esc(net.tailscaleIp || '—')} · MediaMTX ${snap!.localRelayRunning ? '실행 중' : '대기'}</p>
-        <label class="field">QR 호스트
-          <select id="qrHostChoice">
-            <option value="lan" ${qrHostChoice === 'lan' ? 'selected' : ''}>LAN ${esc(net.lanIp || '없음')}</option>
-            <option value="tailscale" ${qrHostChoice === 'tailscale' ? 'selected' : ''}>Tailscale ${esc(net.tailscaleIp || '없음')}</option>
-            <option value="custom" ${qrHostChoice === 'custom' ? 'selected' : ''}>직접 입력</option>
-          </select>
+      <div class="banner" style="margin-bottom:10px">${esc(LAN_UNSUPPORTED_KO)}</div>
+      <div class="bc-seg mb-3" id="relay-sub">
+        <button type="button" data-relay="relay-default" class="${st.mode !== 'relay-custom' ? 'active' : ''}">기본(Oracle)</button>
+        <button type="button" data-relay="relay-custom" class="${st.mode === 'relay-custom' ? 'active' : ''}">전용 서버</button>
+      </div>
+      <div class="row-2">
+        <label class="field">테넌트 ID
+          <input id="tenant" value="${esc(st.tenantId)}" placeholder="demo_user" autocomplete="off" />
         </label>
-        <label class="field">직접 호스트 (DDNS 등)
-          <input id="qrCustomHost" value="${esc(qrCustomHost)}" placeholder="studio.example.com" ${qrHostChoice !== 'custom' ? 'disabled' : ''} />
-        </label>`
+        <label class="field">토큰
+          <input id="token" type="password" value="${esc(st.token)}" placeholder="구독 토큰" autocomplete="off" />
+        </label>
+      </div>
+      ${
+        st.mode === 'relay-custom'
+          ? `
+        <label class="field">서버 호스트
+          <input id="customHost" value="${esc(st.customHost)}" />
+        </label>
+        <div class="row-2">
+          <label class="field">SRT 포트
+            <input id="customSrt" type="number" value="${st.customSrtPort}" />
+          </label>
+          <label class="field">RTMP 포트
+            <input id="customRtmp" type="number" value="${st.customRtmpPort}" />
+          </label>
+        </div>`
+          : `<p class="text-xs text-mute mb-2">외부 Relay 호스트: <b class="text-white">${esc(snap!.urls.advertiseHost)}</b></p>`
       }
+      <p class="text-xs text-mute mb-2">진단용 LAN ${esc(net.lanIp || '—')} · Tailscale ${esc(net.tailscaleIp || '—')} (QR·연결에 쓰지 않음)</p>
 
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal>닫기</button>
@@ -406,18 +398,18 @@ function helpModal(): string {
     <div class="modal wide" role="dialog" aria-label="도움말">
       <h2>도움말</h2>
       <p class="sub">현장 빠른 안내</p>
-      <div class="help-body"><strong>Direct</strong>
-같은 Wi‑Fi/유선에서 폰·인코더 → 이 Mac/PC → NDI.
-Tailscale만으로는 다른 PC가 NDI를 못 볼 수 있음. 방화벽에서 Bridge 허용.
+      <div class="help-body"><strong>제품 방향</strong>
+${LAN_UNSUPPORTED_KO}
 
-<strong>Relay</strong>
-LTE 현장에서 Oracle(또는 전용) 서버로 송출. 서버 설정에 테넌트·토큰 입력.
+<strong>외부 Relay (기본)</strong>
+아이폰 등 Cam이 LTE·5G·외부망에서 Oracle(또는 전용) 공개 호스트로 송출 → Bridge가 NDI.
+서버 설정에 테넌트·토큰 필수. QR에는 공개 Relay 호스트만 들어갑니다.
 
 <strong>카메라 추가</strong>
 이름 + NDI 출력명만 입력하면 즉시 생성. 기기 프리셋은 카드「설정」고급에서.
 
 <strong>QR</strong>
-카드의 QR → Cam Sender 스캔. 주소 복사로 수동 입력도 가능.
+카드의 QR → Cam Sender 스캔(셀룰러). 사설 LAN(192.168/172.x) QR은 만들지 않습니다.
 
 <strong>NDI ON/OFF</strong>
 카드 하단 토글. OFF면 해당 채널 송출·디코드 중지.
@@ -453,18 +445,20 @@ function addModal(): string {
 
 function qrModal(): string {
   const conn = findConn(modalConnId);
-  if (!conn) return '';
-  const fallbackNote = qrNote.includes('토큰 없음');
+  if (!conn || !snap) return '';
+  const credsOk = relayCredentialsReady(snap.settings);
+  const advertise = snap.urls.advertiseHost;
   return `
   <div class="modal-backdrop" data-close-modal>
     <div class="modal" role="dialog" aria-label="QR 연결">
       <h2>QR 연결</h2>
-      <p class="sub">${esc(conn.label)} · ${esc(conn.ndiName)} · ${esc(qrModeLabel || modeOf(snap!.settings))}</p>
+      <p class="sub">${esc(conn.label)} · ${esc(conn.ndiName)} · ${esc(qrModeLabel || '외부 Relay')}</p>
       ${
-        fallbackNote
-          ? `<div class="banner" style="margin-bottom:10px">Relay 토큰이 없어 Direct LAN QR로 표시합니다. 현장은 Direct가 기본입니다.</div>`
+        !credsOk
+          ? `<div class="banner" style="margin-bottom:10px">Relay 테넌트·토큰을 서버 설정에 입력하세요. 사설 LAN QR은 만들지 않습니다.</div>`
           : ''
       }
+      <div class="banner" style="margin-bottom:10px">${esc(LAN_UNSUPPORTED_KO)}</div>
       ${
         conn.deviceType !== 'iphone' &&
         conn.deviceType !== 'galaxy' &&
@@ -472,22 +466,20 @@ function qrModal(): string {
           ? `<div class="banner" style="margin-bottom:10px">Cam Sender는 <b>iPhone/Galaxy</b> 카드 QR을 스캔하세요. 이 QR은 ${esc(conn.label)} 장비용입니다.</div>`
           : ''
       }
-      ${
-        snap!.network.lanIp
-          ? `<p class="text-xs text-mute mb-2">브리지 LAN: <b class="text-white">${esc(snap!.network.lanIp)}</b>${
-              snap!.settings.running ? '' : ' · MediaMTX가 떠 있으면「전체 시작」전에도 송출 가능'
-            }</p>`
-          : `<div class="banner" style="margin-bottom:10px">LAN IP를 못 찾았습니다. Wi‑Fi/유선 연결을 확인하세요.</div>`
-      }
+      <p class="text-xs text-mute mb-2">외부 Relay 호스트: <b class="text-white">${esc(advertise)}</b></p>
       <div class="qr-box">
-        ${qrDataUrl ? `<img src="${qrDataUrl}" alt="연결 QR" />` : `<span class="text-mute text-xs">생성 중…</span>`}
+        ${
+          credsOk && qrDataUrl
+            ? `<img src="${qrDataUrl}" alt="연결 QR" />`
+            : `<span class="text-mute text-xs">${credsOk ? '생성 중…' : '테넌트·토큰 입력 후 QR 표시'}</span>`
+        }
       </div>
       ${
         qrPublishUrl
           ? `<p class="text-xs font-mono text-mute break-all mb-2">${esc(qrPublishUrl)}</p>`
-          : `<p class="text-xs text-mute mb-2">유효한 게시 URL이 없습니다. Direct로 바꾸거나 Relay 토큰을 입력하세요.</p>`
+          : `<p class="text-xs text-mute mb-2">유효한 게시 URL이 없습니다. 서버 설정에서 Relay 테넌트·토큰을 입력하세요.</p>`
       }
-      ${qrNote && !fallbackNote ? `<p class="text-xs text-mute mb-2">${esc(qrNote)}</p>` : ''}
+      ${qrNote ? `<p class="text-xs text-mute mb-2">${esc(qrNote)}</p>` : ''}
       <div class="modal-actions" style="justify-content:space-between">
         <button type="button" class="btn" id="btn-copy-url" ${qrPublishUrl ? '' : 'disabled'}>주소 복사</button>
         <button type="button" class="btn" data-close-modal>닫기</button>
@@ -580,7 +572,14 @@ function bind(): void {
   document.querySelectorAll('[data-top]').forEach((el) => {
     el.addEventListener('click', async () => {
       const top = (el as HTMLElement).dataset.top as 'direct' | 'relay';
-      const mode: BridgeMode = top === 'direct' ? 'direct' : 'relay-default';
+      if (top === 'direct') {
+        // LAN Direct 차단 — 경고만 표시
+        snap = await window.lteBridge.updateSettings({ mode: 'direct' });
+        flash(LAN_UNSUPPORTED_KO);
+        render();
+        return;
+      }
+      const mode: BridgeMode = 'relay-default';
       snap = await window.lteBridge.updateSettings({ mode });
       snap = await window.lteBridge.refreshNetwork();
       if (modal === 'qr' && modalConnId) {
@@ -635,7 +634,7 @@ function bind(): void {
       const id = (el as HTMLElement).dataset.qr!;
       const conn = findConn(id);
       if (!conn) return;
-      // 전체 시작 전이어도 LAN IP가 QR에 맞게 들어가도록 먼저 갱신
+      // 외부 Relay 호스트·토큰 반영을 위해 갱신
       snap = await window.lteBridge.refreshNetwork();
       snap = await window.lteBridge.selectConnection(id);
       modalConnId = id;
@@ -706,17 +705,6 @@ function bind(): void {
   customRtmp?.addEventListener('change', () =>
     void saveField({ customRtmpPort: Number(customRtmp.value) || 1935 }),
   );
-
-  const qrHostEl = document.getElementById('qrHostChoice') as HTMLSelectElement | null;
-  qrHostEl?.addEventListener('change', async () => {
-    qrHostChoice = qrHostEl.value as QrHostChoice;
-    render();
-  });
-  const qrCustomEl = document.getElementById('qrCustomHost') as HTMLInputElement | null;
-  qrCustomEl?.addEventListener('change', async () => {
-    qrCustomHost = qrCustomEl.value;
-    render();
-  });
 
   // —— 추가 모달 ——
   const addLabel = document.getElementById('addLabel') as HTMLInputElement | null;
@@ -967,8 +955,7 @@ async function ensureBridge(): Promise<void> {
 async function boot(): Promise<void> {
   await ensureBridge();
   snap = await window.lteBridge.getState();
-  if (snap.network.lanIp) qrHostChoice = 'lan';
-  else if (snap.network.tailscaleIp) qrHostChoice = 'tailscale';
+  qrHostChoice = 'custom';
   const last = snap.settings.lastDeviceTypeId;
   if (last) {
     cardPresetDevice = last;
