@@ -28,7 +28,8 @@ const PHONE_PATH_ALIASES = ['iphone', 'galaxy', 'android', 'cam', 'cam1', 'cam2'
 /** NDI 송출 고정 해상도 (BGRA 프레임 크기 안정화) */
 const NDI_W = 1280;
 const NDI_H = 720;
-const NDI_FPS = 30;
+/** MediaMTX reader too slow 완화: 디코드 목표 15fps (UI·OBS용으로 충분) */
+const NDI_FPS = 15;
 
 /**
  * MediaMTX SRT/RTMP read → ffmpeg decode → NDI (koffi + Processing.NDI.Lib).
@@ -48,6 +49,11 @@ export class ChannelRunner {
   private lastPathBytes = 0;
   private lastPathBytesAt = 0;
   private loopGen = 0;
+  /** MediaMTX에 게시자가 있으면 true — ffmpeg 재시작만으로 재연결 LED로 떨어지지 않음 */
+  private publisherReady = false;
+  /** RTSP 실패가 반복되면 RTMP로 폴백 */
+  private preferRtspPull = true;
+  private pullFailStreak = 0;
 
   constructor(
     readonly id: ChannelId,
@@ -83,6 +89,20 @@ export class ChannelRunner {
     this.metricsTimer = null;
   }
 
+  /** 게시자 있음 → LIVE 유지. ffmpeg만 다시 붙을 때는 quiet. */
+  private setLed(led: ChannelLed, opts?: { force?: boolean }): void {
+    if (
+      !opts?.force &&
+      led === 'reconnecting' &&
+      this.publisherReady &&
+      (this.stats.bitrateKbps > 0 || this.stats.fps > 0)
+    ) {
+      // 메트릭은 살아 있는데 재연결 LED로 가면 프리뷰「신호 대기」에 Stuck
+      return;
+    }
+    this.onEvent({ type: 'led', led });
+  }
+
   /** NDI 첫 프레임 전에도 MediaMTX ready면 카드 LIVE·kbps */
   private markPublisherLive(
     pathName: string,
@@ -92,6 +112,7 @@ export class ChannelRunner {
       tracks2?: Array<{ codecProps?: { width?: number; height?: number } }>;
     },
   ): void {
+    this.publisherReady = true;
     let resolution = `${NDI_W}x${NDI_H}`;
     const t0 = data?.tracks2?.[0]?.codecProps;
     if (t0?.width && t0?.height) resolution = `${t0.width}x${t0.height}`;
@@ -100,10 +121,21 @@ export class ChannelRunner {
       fps: this.stats.fps || NDI_FPS,
       bitrateKbps: this.stats.bitrateKbps || 0,
     };
-    this.onEvent({ type: 'led', led: 'streaming' });
+    this.setLed('streaming', { force: true });
     this.onEvent({ type: 'stats', stats: this.stats });
     this.startMetricsPoll(pathName);
     void this.refreshBitrateFromMediamtx(pathName);
+  }
+
+  private markPublisherGone(): void {
+    this.publisherReady = false;
+    if (this.stats.bitrateKbps !== 0 || this.stats.fps !== 0) {
+      this.stats = { resolution: this.stats.resolution, fps: 0, bitrateKbps: 0 };
+      this.onEvent({ type: 'stats', stats: this.stats });
+    }
+    this.lastPathBytes = 0;
+    this.lastPathBytesAt = 0;
+    this.setLed('reconnecting', { force: true });
   }
 
   private startMetricsPoll(pathName: string): void {
@@ -141,9 +173,9 @@ export class ChannelRunner {
     }
   }
 
-  private scheduleReconnect(ms = 2000): void {
+  private scheduleReconnect(ms = 2000, opts?: { forceLed?: boolean }): void {
     if (this.stopping || this.authFailed) return;
-    this.onEvent({ type: 'led', led: 'reconnecting' });
+    this.setLed('reconnecting', { force: opts?.forceLed === true });
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.loop(), ms);
   }
@@ -268,7 +300,7 @@ export class ChannelRunner {
             ? `[${this.id}] MediaMTX API(:9997) 없음 — Homebrew면 api: true 후 restart`
             : `[${this.id}] MediaMTX path "${preferred}" 게시 대기 중… (Cam GO LIVE · path cam/iphone 자동매칭)`;
         this.onEvent({ type: 'log', line });
-        this.onEvent({ type: 'led', led: 'reconnecting' });
+        this.markPublisherGone();
       }
       await new Promise((r) => setTimeout(r, 800));
     }
@@ -337,9 +369,10 @@ export class ChannelRunner {
       effectiveReadUrl.startsWith('udp://') ||
       effectiveReadUrl.startsWith('rtsp://')
     ) {
-      // 로컬은 RTSP 우선(reader too slow 완화) + 저지연 프로브
-      const pullUrl = this.preferLocalRtsp(effectiveReadUrl);
+      // 로컬: RTSP/TCP 우선(reader too slow 완화). 연속 실패 시 RTMP 폴백.
+      const pull = this.pickLocalPull(effectiveReadUrl);
       const inputArgs = [
+        ...pull.extraArgs,
         '-fflags',
         'nobuffer+discardcorrupt+genpts',
         '-flags',
@@ -351,9 +384,9 @@ export class ChannelRunner {
         '-analyzeduration',
         '0',
         '-thread_queue_size',
-        '512',
+        '64',
         '-i',
-        pullUrl,
+        pull.url,
       ];
       this.spawnFfmpegToNdi(ffmpeg, inputArgs, gen, effectivePath);
       return;
@@ -405,17 +438,52 @@ export class ChannelRunner {
     }
   }
 
-  /** 로컬 RTMP 재읽기 대신 RTSP(8554) */
-  private preferLocalRtsp(readUrl: string): string {
-    if (!readUrl.startsWith('rtmp://')) return readUrl;
+  /** 로컬 읽기 URL: RTSP/TCP 또는 RTMP */
+  private pickLocalPull(readUrl: string): {
+    url: string;
+    via: 'rtsp' | 'rtmp' | 'other';
+    extraArgs: string[];
+  } {
+    if (!readUrl.startsWith('rtmp://')) {
+      return { url: readUrl, via: 'other', extraArgs: [] };
+    }
     try {
       const u = new URL(readUrl);
-      if (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') return readUrl;
+      if (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') {
+        return { url: readUrl, via: 'rtmp', extraArgs: [] };
+      }
       const path = u.pathname.replace(/^\/+/, '').replace(/\/+$/, '');
-      if (!path) return readUrl;
-      return `rtsp://127.0.0.1:8554/${path}`;
+      if (!path) return { url: readUrl, via: 'rtmp', extraArgs: [] };
+      if (this.preferRtspPull) {
+        return {
+          url: `rtsp://127.0.0.1:8554/${path}`,
+          via: 'rtsp',
+          extraArgs: ['-rtsp_transport', 'tcp'],
+        };
+      }
+      return {
+        url: `rtmp://127.0.0.1:1935/${path}`,
+        via: 'rtmp',
+        extraArgs: [],
+      };
     } catch {
-      return readUrl;
+      return { url: readUrl, via: 'rtmp', extraArgs: [] };
+    }
+  }
+
+  private notePullResult(ok: boolean): void {
+    if (ok) {
+      this.pullFailStreak = 0;
+      return;
+    }
+    this.pullFailStreak += 1;
+    if (this.pullFailStreak >= 2) {
+      this.preferRtspPull = !this.preferRtspPull;
+      this.pullFailStreak = 0;
+      this.onEvent({
+        type: 'log',
+        line: `[${this.id}] 로컬 읽기 폴백 → ${this.preferRtspPull ? 'RTSP/TCP' : 'RTMP'}`,
+      });
     }
   }
 
@@ -468,6 +536,11 @@ export class ChannelRunner {
     this.ffProc.stdout?.on('data', (chunk: Buffer) => {
       if (!this.ndi || this.stopping || gen !== this.loopGen) return;
       this.frameBuf = Buffer.concat([this.frameBuf, chunk]);
+      // 적체되면 최신 1프레임만 남김 — stdout 백프레셔 → MediaMTX "reader too slow" 방지
+      const queued = Math.floor(this.frameBuf.length / frameBytes);
+      if (queued > 1) {
+        this.frameBuf = this.frameBuf.subarray((queued - 1) * frameBytes);
+      }
       while (this.frameBuf.length >= frameBytes) {
         const frame = this.frameBuf.subarray(0, frameBytes);
         this.frameBuf = this.frameBuf.subarray(frameBytes);
@@ -476,7 +549,9 @@ export class ChannelRunner {
           frames += 1;
           if (!sawStream) {
             sawStream = true;
-            this.onEvent({ type: 'led', led: 'streaming' });
+            this.publisherReady = true;
+            this.notePullResult(true);
+            this.setLed('streaming', { force: true });
             this.stats = {
               resolution: `${NDI_W}x${NDI_H}`,
               fps: NDI_FPS,
@@ -543,19 +618,21 @@ export class ChannelRunner {
       if (this.stopping || this.authFailed || gen !== this.loopGen) return;
       const hint = /Library not loaded|dyld/i.test(stderrBuf)
         ? ' (dyld — 정적 ffmpeg 재배포 필요)'
-        : !sawStream
-          ? ' (아직 게시 스트림 없음 또는 읽기 실패)'
-          : ' (게시 끊김 — NDI 유지·재연결)';
+        : /too slow|buffer|Connection reset/i.test(stderrBuf)
+          ? ' (reader too slow/RST — 프레임 드롭·RTSP/TCP·폴백 적용)'
+          : !sawStream
+            ? ' (아직 게시 스트림 없음 또는 읽기 실패)'
+            : ' (게시 끊김 — NDI 유지·재연결)';
       this.onEvent({
         type: 'log',
         line: `[${this.id}] ffmpeg 종료 code=${code}${hint}`,
       });
-      if (!sawStream) {
-        this.onEvent({ type: 'led', led: 'reconnecting' });
-      }
+      if (!sawStream) this.notePullResult(false);
       this.killDecode();
-      // 게시가 다시 붙을 때까지 짧게 대기 후 재시도 (NDI 송신기는 유지)
-      this.scheduleReconnect(sawStream ? 1500 : 2000);
+      // 게시자가 남아 있으면 LIVE 유지한 채 조용히 재시도
+      this.scheduleReconnect(sawStream ? 800 : 1500, {
+        forceLed: !this.publisherReady,
+      });
     });
   }
 
@@ -565,29 +642,33 @@ export class ChannelRunner {
     try {
       const res = await fetch(`http://127.0.0.1:9997/v3/paths/get/${encodeURIComponent(pathName)}`);
       if (!res.ok) {
-        if (this.stats.bitrateKbps !== 0 || this.stats.fps !== 0) {
-          this.stats = { resolution: this.stats.resolution, fps: 0, bitrateKbps: 0 };
-          this.onEvent({ type: 'stats', stats: this.stats });
-        }
-        this.onEvent({ type: 'led', led: 'reconnecting' });
-        this.lastPathBytes = 0;
-        this.lastPathBytesAt = 0;
+        this.markPublisherGone();
         return;
       }
       const data = (await res.json()) as {
         bytesReceived?: number;
         inboundBytes?: number;
         ready?: boolean;
+        tracks?: unknown[];
       };
+      if (!this.pathIsReady(data)) {
+        this.markPublisherGone();
+        return;
+      }
+      this.publisherReady = true;
       const bytes = Number(data.bytesReceived ?? data.inboundBytes ?? 0);
       const now = Date.now();
       if (this.lastPathBytesAt > 0 && bytes >= this.lastPathBytes) {
         const elapsed = Math.max(1, now - this.lastPathBytesAt);
         const bitrateKbps = Math.round(((bytes - this.lastPathBytes) * 8) / elapsed);
         if (bitrateKbps >= 0) {
-          this.stats = { ...this.stats, bitrateKbps };
+          this.stats = {
+            ...this.stats,
+            resolution: this.stats.resolution === '—' ? `${NDI_W}x${NDI_H}` : this.stats.resolution,
+            bitrateKbps,
+          };
           this.onEvent({ type: 'stats', stats: this.stats });
-          if (bitrateKbps > 0) this.onEvent({ type: 'led', led: 'streaming' });
+          if (bitrateKbps > 0) this.setLed('streaming', { force: true });
         }
       }
       this.lastPathBytes = bytes;

@@ -74,15 +74,20 @@ function findConn(id: string | null): BridgeConnection | null {
   return snap.settings.connections.find((c) => c.id === id) || null;
 }
 
-function ledLabel(led: ChannelLed): string {
-  if (led === 'streaming') return 'LIVE';
+/** 메트릭이 살아 있으면 프리뷰·배지를 LIVE로 (ffmpeg 재기동 중 재연결 LED에 stuck 방지) */
+function hasSignal(led: ChannelLed, bitrateKbps: number): boolean {
+  return led === 'streaming' || bitrateKbps > 0;
+}
+
+function ledLabel(led: ChannelLed, bitrateKbps = 0): string {
+  if (hasSignal(led, bitrateKbps)) return 'LIVE';
   if (led === 'reconnecting') return '재연결 중';
   if (led === 'auth_failed') return '오류';
   return '대기';
 }
 
-function badgeClass(led: ChannelLed): string {
-  if (led === 'streaming') return 'badge live';
+function badgeClass(led: ChannelLed, bitrateKbps = 0): string {
+  if (hasSignal(led, bitrateKbps)) return 'badge live';
   if (led === 'reconnecting') return 'badge reconnect';
   if (led === 'auth_failed') return 'badge error';
   return 'badge';
@@ -91,8 +96,8 @@ function badgeClass(led: ChannelLed): string {
 /** 신호 품질 → 카드 테두리 */
 function signalClass(led: ChannelLed, bitrateKbps: number, running: boolean, enabled: boolean): string {
   if (!enabled) return '';
-  if (led === 'streaming' && bitrateKbps > 0) return 'signal-ok';
-  if (led === 'streaming') return 'signal-warn';
+  if (hasSignal(led, bitrateKbps) && bitrateKbps > 0) return 'signal-ok';
+  if (hasSignal(led, bitrateKbps)) return 'signal-warn';
   if (led === 'reconnecting') return 'signal-warn';
   if (led === 'auth_failed') return 'signal-err';
   if (running) return 'signal-warn';
@@ -255,7 +260,8 @@ function cameraCard(
 ): string {
   const led = ch?.led || 'idle';
   const stats = ch?.stats || { resolution: '—', fps: 0, bitrateKbps: 0 };
-  const levels = meterLevels(led, stats.bitrateKbps);
+  const liveUi = hasSignal(led, stats.bitrateKbps);
+  const levels = meterLevels(liveUi ? 'streaming' : led, stats.bitrateKbps);
   const signal = signalClass(led, stats.bitrateKbps, running, c.enabled);
   const res =
     stats.resolution && stats.resolution !== '—'
@@ -270,7 +276,7 @@ function cameraCard(
   <article class="cam-card ${signal}">
     <div class="cam-card-top">
       <div class="min-w-0">
-        <div class="${badgeClass(led)}"><span class="dot"></span>${ledLabel(led)}</div>
+        <div class="${badgeClass(led, stats.bitrateKbps)}"><span class="dot"></span>${ledLabel(led, stats.bitrateKbps)}</div>
         <div class="cam-title mt-1 truncate">${esc(c.label)}</div>
         <div class="cam-ndi truncate">${esc(c.ndiName)}</div>
       </div>
@@ -281,10 +287,10 @@ function cameraCard(
       </div>
     </div>
     <div class="cam-preview-row">
-      <div class="cam-preview ${led === 'streaming' ? 'live' : ''}">
-        ${led === 'streaming' ? '' : `<span class="preview-label">${c.enabled ? '신호 대기' : 'NDI 꺼짐'}</span>`}
+      <div class="cam-preview ${liveUi ? 'live' : ''}">
+        ${liveUi ? '' : `<span class="preview-label">${c.enabled ? '신호 대기' : 'NDI 꺼짐'}</span>`}
       </div>
-      <div class="audio-meter ${led === 'streaming' ? 'on' : ''}" aria-hidden="true">
+      <div class="audio-meter ${liveUi ? 'on' : ''}" aria-hidden="true">
         ${Array.from({ length: 8 }, (_, i) => {
           const on = i < levels;
           const warn = i >= 6;
@@ -302,7 +308,7 @@ function cameraCard(
       <span><b>${latencyMs}</b> ms</span>
     </div>
     ${
-      ch?.lastError && led !== 'streaming'
+      ch?.lastError && !liveUi
         ? `<div class="text-[11px] text-amber-400/90 mt-1 truncate" title="${esc(ch.lastError)}">${esc(ch.lastError)}</div>`
         : ''
     }
