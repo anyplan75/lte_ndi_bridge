@@ -1,4 +1,5 @@
 import type { BridgeConnection } from './devicePresets';
+import { relayPublishProtocol } from './devicePresets';
 import type { AppSettings, ConnectionUrls, LatencyMs, NetworkHints, PublishUrls } from './types';
 import { DEFAULT_RELAY } from './types';
 
@@ -80,18 +81,20 @@ export function buildConnectionUrls(
   const tenant = settings.tenantId.trim() || 'TENANT';
   const pass = settings.token || 'TOKEN';
   const pathName = relayPath(settings, conn);
+  // 폰 Cam Relay 게시 = SRT(UDP 8890). VidiU 등 하드웨어는 연결 protocol 유지.
+  const pubProto = relayPublishProtocol(conn);
   const publishUrl =
-    conn.protocol === 'srt'
+    pubProto === 'srt'
       ? `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('publish', pathName, tenant, pass))}&latency=${latency}`
       : `rtmp://${host}:${rtmpPort}/${pathName}?user=${encodeURIComponent(tenant)}&pass=${encodeURIComponent(pass)}`;
-  // Bridge 읽기: Tailscale RTMP(1935) 우선 — Cam이 RTMP로 게시하고, 공개 UDP 8890/SRT는 OCI·방화벽에서 깨지기 쉬움
+  // Bridge 읽기: Tailscale RTMP(1935) 우선 — Cam이 SRT로 게시해도 MediaMTX path는 동일
   const readRtmpUrl = `rtmp://${readHost}:1935/${pathName}?user=${encodeURIComponent(tenant)}&pass=${encodeURIComponent(pass)}`;
   const readSrtUrl = `srt://${readHost}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('read', pathName, tenant, pass))}&latency=${latency}`;
 
   return {
     connectionId: conn.id,
     label: conn.label,
-    protocol: conn.protocol,
+    protocol: pubProto,
     publishUrl,
     localReadUrl: readRtmpUrl,
     readSrtUrl,

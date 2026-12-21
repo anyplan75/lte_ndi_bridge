@@ -135,8 +135,9 @@ export interface QrUiSettings {
 
 /**
  * 기본 구독 릴레이(오라클).
- * - host/rtmpPort: LTE Cam 공개 게시(OCI가 1935를 막을 때 5678 우회)
- * - readHost: Bridge가 Tailscale로 읽기(공개 UDP 8890이 막혀도 SRT/RTMP 가능)
+ * - host/srtPort: 폰 Cam 공개 게시 = SRT UDP 8890 (셀룰러 cleartext RTMP EOF 회피)
+ * - rtmpPort: 하드웨어(VidiU 등)용 공개 RTMP(5678→1935). Cam QR에는 쓰지 않음
+ * - readHost: Bridge가 Tailscale로 읽기(게시 프로토콜과 무관, MediaMTX path 공유)
  * 비밀 토큰은 여기 두지 않음.
  */
 export const DEFAULT_RELAY = {
@@ -144,7 +145,7 @@ export const DEFAULT_RELAY = {
   /** Bridge 읽기 전용(Tailscale). 없으면 host 사용 */
   readHost: '100.100.8.84',
   srtPort: 8890,
-  /** 공개 RTMP(Cam QR). OCI Security List에 1935 열리면 1935로 되돌림 */
+  /** 공개 RTMP(하드웨어). OCI Security List에 1935 열리면 1935로 되돌림 */
   rtmpPort: 5678,
   label: 'Oracle LTE Relay',
 };
