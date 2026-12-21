@@ -134,7 +134,22 @@ export function defaultConnections(legacy?: {
   ];
 }
 
-const PHONE_DEVICE_TYPES = new Set<DeviceTypeId>(['iphone', 'galaxy', 'android-phone']);
+/** LTE-Cam-Sender 폰 제품 — 외부 Relay는 SRT(UDP 8890) 기본 */
+export const PHONE_DEVICE_TYPES = new Set<DeviceTypeId>(['iphone', 'galaxy', 'android-phone']);
+
+export function isPhoneDevice(deviceType: DeviceTypeId | string | undefined): boolean {
+  return PHONE_DEVICE_TYPES.has((deviceType || 'custom') as DeviceTypeId);
+}
+
+/**
+ * 외부 Relay 게시 프로토콜.
+ * 폰 Cam cleartext RTMP는 셀룰러에서 opened→EOF → SRT만 사용.
+ * Direct/LAN·하드웨어(VidiU 등) RTMP는 그대로.
+ */
+export function relayPublishProtocol(conn: BridgeConnection): StreamProtocol {
+  if (isPhoneDevice(conn.deviceType)) return 'srt';
+  return conn.protocol;
+}
 
 export function migrateConnections(
   raw: unknown,

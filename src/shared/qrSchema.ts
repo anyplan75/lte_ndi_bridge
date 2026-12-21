@@ -3,7 +3,7 @@
  * deviceType / deviceLabel / ndiName 은 v1 호환 확장(구 센더는 무시).
  */
 import type { BridgeConnection, DeviceTypeId, StreamProtocol } from './devicePresets';
-import { getPreset } from './devicePresets';
+import { getPreset, relayPublishProtocol } from './devicePresets';
 import type { AppSettings, LatencyMs, NetworkHints } from './types';
 import { DEFAULT_RELAY, LAN_UNSUPPORTED_KO } from './types';
 import { resolveRelayHost, srtStreamId } from './urls';
@@ -79,11 +79,14 @@ export function buildConnectQrForConnection(opts: {
     settings.mode === 'direct' ? { ...settings, mode: 'relay-default' } : settings;
   const lanBlockedNote = settings.mode === 'direct' ? ` ${LAN_UNSUPPORTED_KO}` : '';
 
+  // 폰 Cam: 외부 Relay QR은 항상 SRT(UDP 8890). VidiU 등만 RTMP 유지.
+  const pubProto = relayPublishProtocol(conn);
+
   if (!relayCredentialsReady(relaySettings)) {
     const { host, srtPort, rtmpPort } = resolveRelayHost(relaySettings);
     const relayHost = host && host !== '127.0.0.1' ? host : DEFAULT_RELAY.host;
     const note = `${conn.label} · Relay 테넌트·토큰이 필요합니다. 사설 LAN QR은 만들지 않습니다.${lanBlockedNote || ` (${LAN_UNSUPPORTED_KO})`}`;
-    if (conn.protocol === 'srt') {
+    if (pubProto === 'srt') {
       return {
         v: 1,
         app: QR_APP_ID,
@@ -126,7 +129,7 @@ export function buildConnectQrForConnection(opts: {
   const pathName = `live/${tenant}/${conn.path}`;
   const noteSuffix = lanBlockedNote ? ` ·${lanBlockedNote}` : '';
 
-  if (conn.protocol === 'srt') {
+  if (pubProto === 'srt') {
     const streamid = srtStreamId('publish', pathName, tenant, token);
     const srtUrl = `srt://${host}:${srtPort}?streamid=${encodeURIComponent(streamid)}&latency=${latencyMs}`;
     return {
@@ -145,7 +148,7 @@ export function buildConnectQrForConnection(opts: {
       deviceLabel: conn.label,
       ndiName: conn.ndiName,
       connectionId: conn.id,
-      note: `${conn.label} · 외부 Relay SRT · ${host}${noteSuffix}`,
+      note: `${conn.label} · 외부 Relay SRT(UDP ${srtPort}) · ${host}${noteSuffix}`,
     };
   }
 
