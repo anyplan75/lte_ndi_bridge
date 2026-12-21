@@ -80,15 +80,20 @@ function findConn(id: string | null): BridgeConnection | null {
   return snap.settings.connections.find((c) => c.id === id) || null;
 }
 
-function ledLabel(led: ChannelLed): string {
-  if (led === 'streaming') return 'LIVE';
+/** 메트릭이 살아 있으면 프리뷰·배지를 LIVE로 (ffmpeg 재기동 중 재연결 LED stuck 방지) */
+function hasSignal(led: ChannelLed, bitrateKbps: number): boolean {
+  return led === 'streaming' || bitrateKbps > 0;
+}
+
+function ledLabel(led: ChannelLed, bitrateKbps = 0): string {
+  if (hasSignal(led, bitrateKbps)) return 'LIVE';
   if (led === 'reconnecting') return '재연결 중';
   if (led === 'auth_failed') return '오류';
   return '대기';
 }
 
-function badgeClass(led: ChannelLed): string {
-  if (led === 'streaming') return 'badge live';
+function badgeClass(led: ChannelLed, bitrateKbps = 0): string {
+  if (hasSignal(led, bitrateKbps)) return 'badge live';
   if (led === 'reconnecting') return 'badge reconnect';
   if (led === 'auth_failed') return 'badge error';
   return 'badge';
@@ -97,8 +102,8 @@ function badgeClass(led: ChannelLed): string {
 /** 신호 품질 → 카드 테두리 */
 function signalClass(led: ChannelLed, bitrateKbps: number, running: boolean, enabled: boolean): string {
   if (!enabled) return '';
-  if (led === 'streaming' && bitrateKbps > 0) return 'signal-ok';
-  if (led === 'streaming') return 'signal-warn';
+  if (hasSignal(led, bitrateKbps) && bitrateKbps > 0) return 'signal-ok';
+  if (hasSignal(led, bitrateKbps)) return 'signal-warn';
   if (led === 'reconnecting') return 'signal-warn';
   if (led === 'auth_failed') return 'signal-err';
   if (running) return 'signal-warn';
@@ -259,7 +264,8 @@ function cameraCard(
 ): string {
   const led = ch?.led || 'idle';
   const stats = ch?.stats || { resolution: '—', fps: 0, bitrateKbps: 0 };
-  const levels = meterLevels(led, stats.bitrateKbps);
+  const liveUi = hasSignal(led, stats.bitrateKbps);
+  const levels = meterLevels(liveUi ? 'streaming' : led, stats.bitrateKbps);
   const signal = signalClass(led, stats.bitrateKbps, running, c.enabled);
   const res =
     stats.resolution && stats.resolution !== '—'
@@ -271,10 +277,10 @@ function cameraCard(
   const br = stats.bitrateKbps ? `${stats.bitrateKbps}` : '—';
 
   return `
-  <article class="cam-card ${signal}">
+  <article class="cam-card ${signal}" data-cam="${esc(c.id)}">
     <div class="cam-card-top">
       <div class="min-w-0">
-        <div class="${badgeClass(led)}"><span class="dot"></span>${ledLabel(led)}</div>
+        <div class="${badgeClass(led, stats.bitrateKbps)}" data-badge><span class="dot"></span><span data-badge-label>${ledLabel(led, stats.bitrateKbps)}</span></div>
         <div class="cam-title mt-1 truncate">${esc(c.label)}</div>
         <div class="cam-ndi truncate">${esc(c.ndiName)}</div>
       </div>
@@ -285,10 +291,16 @@ function cameraCard(
       </div>
     </div>
     <div class="cam-preview-row">
-      <div class="cam-preview ${led === 'streaming' ? 'live' : ''}">
-        ${led === 'streaming' ? '' : `<span class="preview-label">${c.enabled ? '신호 대기' : 'NDI 꺼짐'}</span>`}
+      <div class="cam-preview ${liveUi ? 'live' : ''}${ch?.previewJpeg ? ' has-frame' : ''}" data-preview-box>
+        ${
+          ch?.previewJpeg
+            ? `<img class="preview-frame" data-preview="${esc(c.id)}" src="${ch.previewJpeg}" alt="" />`
+            : liveUi
+              ? `<span class="preview-label">디코드 중…</span>`
+              : `<span class="preview-label">${c.enabled ? '신호 대기' : 'NDI 꺼짐'}</span>`
+        }
       </div>
-      <div class="audio-meter ${led === 'streaming' ? 'on' : ''}" aria-hidden="true">
+      <div class="audio-meter ${liveUi ? 'on' : ''}" data-meter aria-hidden="true">
         ${Array.from({ length: 8 }, (_, i) => {
           const on = i < levels;
           const warn = i >= 6;
@@ -297,14 +309,19 @@ function cameraCard(
       </div>
     </div>
     <div class="cam-metrics">
-      <span><b>${esc(String(res))}</b></span>
+      <span><b data-m="res">${esc(String(res))}</b></span>
       <span>|</span>
-      <span><b>${esc(String(fps))}</b> fps</span>
+      <span><b data-m="fps">${esc(String(fps))}</b> fps</span>
       <span>|</span>
-      <span><b>${esc(String(br))}</b> kbps</span>
+      <span><b data-m="kbps">${esc(String(br))}</b> kbps</span>
       <span>|</span>
-      <span><b>${latencyMs}</b> ms</span>
+      <span><b data-m="lat">${latencyMs}</b> ms</span>
     </div>
+    ${
+      ch?.lastError && !liveUi
+        ? `<div class="text-[11px] text-amber-400/90 mt-1 truncate" title="${esc(ch.lastError)}">${esc(ch.lastError)}</div>`
+        : ''
+    }
     <div class="cam-footer">
       <label class="ndi-toggle">
         <input type="checkbox" data-ndi="${esc(c.id)}" ${c.enabled ? 'checked' : ''} />
@@ -932,9 +949,116 @@ async function boot(): Promise<void> {
   }
   render();
   window.lteBridge.onUpdate((s) => {
+    const prev = snap;
     snap = s;
+    // JPEG·메트릭·latency 단독 변경은 DOM soft-patch — 카드 리마운트 금지
+    if (prev && softPatchSnapshot(prev, s)) return;
     render();
   });
+}
+
+/** settings/network/채널 골격이 같고 표시만 바뀌면 soft-patch 후 true */
+function softPatchSnapshot(a: BridgeSnapshot, b: BridgeSnapshot): boolean {
+  if (a.authBanner !== b.authBanner || a.localRelayRunning !== b.localRelayRunning) return false;
+  if (JSON.stringify(a.network) !== JSON.stringify(b.network)) return false;
+
+  const sa = a.settings;
+  const sb = b.settings;
+  if (
+    sa.mode !== sb.mode ||
+    sa.running !== sb.running ||
+    sa.tenantId !== sb.tenantId ||
+    sa.token !== sb.token ||
+    JSON.stringify(sa.connections) !== JSON.stringify(sb.connections)
+  ) {
+    return false;
+  }
+
+  const ids = new Set([...Object.keys(a.channels), ...Object.keys(b.channels)]);
+  for (const id of ids) {
+    const x = a.channels[id];
+    const y = b.channels[id];
+    if (!x || !y) return false;
+    if (x.path !== y.path) return false;
+    if (Boolean(x.lastError) !== Boolean(y.lastError) || x.lastError !== y.lastError) {
+      if (!hasSignal(y.led, y.stats.bitrateKbps) || !hasSignal(x.led, x.stats.bitrateKbps)) {
+        return false;
+      }
+    }
+  }
+
+  if (sa.latencyMs !== sb.latencyMs) {
+    document.querySelectorAll('#latency [data-lat]').forEach((el) => {
+      const ms = Number((el as HTMLElement).dataset.lat);
+      el.classList.toggle('active', ms === sb.latencyMs);
+    });
+    document.querySelectorAll('[data-m="lat"]').forEach((el) => {
+      el.textContent = String(sb.latencyMs);
+    });
+  }
+
+  for (const id of ids) {
+    const x = a.channels[id]!;
+    const y = b.channels[id]!;
+    const card = document.querySelector(
+      `article.cam-card[data-cam="${CSS.escape(id)}"]`,
+    ) as HTMLElement | null;
+    if (!card) return false;
+
+    const liveUi = hasSignal(y.led, y.stats.bitrateKbps);
+    const prevLive = hasSignal(x.led, x.stats.bitrateKbps);
+    const conn = sb.connections.find((c) => c.id === id);
+    const enabled = conn?.enabled ?? true;
+
+    if (x.led !== y.led || prevLive !== liveUi) {
+      const badge = card.querySelector('[data-badge]');
+      const label = card.querySelector('[data-badge-label]');
+      if (badge && label) {
+        badge.className = badgeClass(y.led, y.stats.bitrateKbps);
+        label.textContent = ledLabel(y.led, y.stats.bitrateKbps);
+      }
+      card.className = `cam-card ${signalClass(y.led, y.stats.bitrateKbps, sb.running, enabled)}`;
+      const meter = card.querySelector('[data-meter]');
+      if (meter) meter.classList.toggle('on', liveUi);
+      const box = card.querySelector('[data-preview-box]');
+      if (box) box.classList.toggle('live', liveUi);
+    }
+
+    const resEl = card.querySelector('[data-m="res"]');
+    const fpsEl = card.querySelector('[data-m="fps"]');
+    const kbpsEl = card.querySelector('[data-m="kbps"]');
+    if (resEl && y.stats.resolution && y.stats.resolution !== '—') {
+      resEl.textContent = y.stats.resolution;
+    }
+    if (fpsEl && y.stats.fps) fpsEl.textContent = String(y.stats.fps);
+    if (kbpsEl) kbpsEl.textContent = y.stats.bitrateKbps ? String(y.stats.bitrateKbps) : '—';
+
+    const levels = meterLevels(liveUi ? 'streaming' : y.led, y.stats.bitrateKbps);
+    const meterSpans = card.querySelectorAll('[data-meter] > span');
+    meterSpans.forEach((span, i) => {
+      const on = i < levels;
+      const warn = i >= 6;
+      span.className = on ? (warn ? 'warn' : 'active') : '';
+    });
+
+    if (y.previewJpeg && y.previewJpeg !== x.previewJpeg) {
+      const box = card.querySelector('[data-preview-box]');
+      if (!box) return false;
+      let img = box.querySelector(
+        `img.preview-frame[data-preview="${CSS.escape(id)}"]`,
+      ) as HTMLImageElement | null;
+      if (!img) {
+        box.classList.add('has-frame');
+        box.innerHTML = `<img class="preview-frame" data-preview="${esc(id)}" alt="" />`;
+        img = box.querySelector('img.preview-frame') as HTMLImageElement | null;
+      }
+      if (!img) return false;
+      img.src = y.previewJpeg;
+    } else if (!y.previewJpeg && x.previewJpeg) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void boot();

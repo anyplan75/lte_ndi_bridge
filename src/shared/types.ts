@@ -23,6 +23,8 @@ export interface ChannelState {
   led: ChannelLed;
   stats: ChannelStats;
   lastError?: string;
+  /** 카드 프리뷰 JPEG data URL (디코드 프레임) */
+  previewJpeg?: string;
   /** UI용 */
   label?: string;
   deviceType?: DeviceTypeId;

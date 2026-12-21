@@ -84,7 +84,8 @@ export function buildConnectionUrls(
     conn.protocol === 'srt'
       ? `srt://${host}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('publish', pathName, tenant, pass))}&latency=${latency}`
       : `rtmp://${host}:${rtmpPort}/${pathName}?user=${encodeURIComponent(tenant)}&pass=${encodeURIComponent(pass)}`;
-  // Bridge 읽기는 Tailscale(readHost) 우선 — 공개 IP의 SRT/1935가 OCI에서 막혀 있어도 동작
+  // Bridge 읽기: Tailscale RTMP(1935) 우선 — Cam이 RTMP로 게시하고, 공개 UDP 8890/SRT는 OCI·방화벽에서 깨지기 쉬움
+  const readRtmpUrl = `rtmp://${readHost}:1935/${pathName}?user=${encodeURIComponent(tenant)}&pass=${encodeURIComponent(pass)}`;
   const readSrtUrl = `srt://${readHost}:${srtPort}?streamid=${encodeURIComponent(srtStreamId('read', pathName, tenant, pass))}&latency=${latency}`;
 
   return {
@@ -92,7 +93,7 @@ export function buildConnectionUrls(
     label: conn.label,
     protocol: conn.protocol,
     publishUrl,
-    localReadUrl: readSrtUrl,
+    localReadUrl: readRtmpUrl,
     readSrtUrl,
   };
 }
