@@ -228,8 +228,7 @@ export class BridgeController {
         partial.intercomNickname !== undefined ||
         partial.intercomPhone !== undefined ||
         partial.intercomPassword !== undefined ||
-        partial.intercomAffiliation !== undefined ||
-        partial.intercomInviteSecret !== undefined)
+        partial.intercomAffiliation !== undefined)
     ) {
       this.intercomPickedRoomId = '';
       this.intercomRoomChoices = [];
@@ -460,7 +459,6 @@ export class BridgeController {
         phone: this.settings.intercomPhone,
         password: this.settings.intercomPassword,
         affiliation: this.settings.intercomAffiliation,
-        inviteSecret: this.settings.intercomInviteSecret,
         roomId: this.intercomPickedRoomId,
       });
     } catch (e) {

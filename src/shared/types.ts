@@ -100,10 +100,6 @@ export interface AppSettings {
   intercomPassword: string;
   /** 인터컴 소속 */
   intercomAffiliation: IntercomAffiliation;
-  /**
-   * 초대 비밀번호 — 기기 electron-store에만 저장. 코드·git에 넣지 않음.
-   */
-  intercomInviteSecret: string;
 }
 
 /** 연결별 게시·읽기 URL */
@@ -171,7 +167,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   intercomPhone: '',
   intercomPassword: '',
   intercomAffiliation: 'crew-video',
-  intercomInviteSecret: '',
 };
 
 /**

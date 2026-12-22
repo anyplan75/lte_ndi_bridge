@@ -1,6 +1,6 @@
 /**
  * 스마트인터컴 입장 매핑.
- * 이름·전화번호·비밀번호로 로그인한 뒤 초대 비밀번호로 입장. 소속은 선택.
+ * 이름·전화번호·비밀번호로 입장. 소속은 선택.
  * 서버 주소·비밀번호 값은 여기 두지 않습니다.
  */
 import type { IntercomAffiliation } from './types';
@@ -57,17 +57,15 @@ export function digitsPhone(raw: string): string {
   return digits;
 }
 
-/** 이름·전화·로그인 비밀번호·초대 비밀번호가 있어야 입장 */
+/** 이름·전화번호·비밀번호가 있어야 입장 */
 export function canJoinIntercom(input: {
   nickname: string;
   phone: string;
   password: string;
-  inviteSecret: string;
 }): boolean {
   return (
     input.nickname.trim().length > 0 &&
     digitsPhone(input.phone).length > 0 &&
-    input.password.trim().length >= 4 &&
-    input.inviteSecret.trim().length >= 4
+    input.password.trim().length >= 4
   );
 }

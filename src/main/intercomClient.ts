@@ -3,7 +3,7 @@
  * POST /api/login { name, phone, password } → POST /api/join-token
  * → Socket.IO room:join(loginToken) → caption:text 수신.
  * 음성(WebRTC)·마이크는 쓰지 않고 메시지만 받습니다.
- * 같은 비밀번호 방이 여러 개면 목록을 돌려 고르게 합니다.
+ * 비밀번호·전화번호가 여러 방에 해당할 때만 목록을 돌려 고르게 합니다.
  */
 import { io, type Socket } from 'socket.io-client';
 import { INTERCOM_AFFILIATIONS, canJoinIntercom, digitsPhone, intercomJoinSpec } from '../shared/intercomJoin';
@@ -15,7 +15,6 @@ export interface IntercomJoinInput {
   phone: string;
   password: string;
   affiliation: IntercomAffiliation;
-  inviteSecret: string;
   roomId?: string;
 }
 
@@ -41,9 +40,8 @@ export class IntercomClient {
     const nickname = input.nickname.trim();
     const phone = digitsPhone(input.phone);
     const password = input.password.trim();
-    const secret = input.inviteSecret.trim();
-    if (!canJoinIntercom({ nickname, phone, password, inviteSecret: secret })) {
-      this.handlers.onStatus('이름·전화번호·비밀번호와 초대 비밀번호를 입력하세요');
+    if (!canJoinIntercom({ nickname, phone, password })) {
+      this.handlers.onStatus('이름·전화번호·비밀번호를 입력하세요');
       return;
     }
     const serverUrl = loadIntercomSignalingUrl();
@@ -75,7 +73,11 @@ export class IntercomClient {
     }
     const loginName = (loginBody.name || nickname).trim();
 
-    const payload: { inviteSecret: string; roomId?: string } = { inviteSecret: secret };
+    const payload: { name: string; phone: string; password: string; roomId?: string } = {
+      name: loginName,
+      phone,
+      password,
+    };
     const picked = (input.roomId || '').trim().toUpperCase();
     if (picked) payload.roomId = picked;
     const tokenRes = await fetch(`${serverUrl}/api/join-token`, {
@@ -98,11 +100,11 @@ export class IntercomClient {
         .filter(Boolean)
         .map((roomId) => ({ roomId }));
       this.handlers.onNeedRoom?.(rooms);
-      this.handlers.onStatus(tokenBody.message || '같은 비밀번호의 방이 여러 개입니다. 목록에서 고르세요');
+      this.handlers.onStatus(tokenBody.message || '비밀번호와 전화번호가 여러 방에 해당합니다. 목록에서 고르세요');
       return;
     }
     if (!tokenRes.ok || !tokenBody.token || !tokenBody.roomId) {
-      this.handlers.onStatus(tokenBody.message || '입장 티켓을 받지 못했습니다 (초대 비밀번호 확인)');
+      this.handlers.onStatus(tokenBody.message || '입장 티켓을 받지 못했습니다 (이름·전화번호·비밀번호 확인)');
       return;
     }
 
