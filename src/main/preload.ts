@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('lteBridge', {
   selectConnection: (id: string): Promise<BridgeSnapshot> =>
     ipcRenderer.invoke('bridge:selectConnection', id),
   refreshNetwork: (): Promise<BridgeSnapshot> => ipcRenderer.invoke('bridge:refreshNetwork'),
+  selectIntercomRoom: (roomId: string): Promise<BridgeSnapshot> =>
+    ipcRenderer.invoke('bridge:selectIntercomRoom', roomId),
   onUpdate: (cb: (s: BridgeSnapshot) => void): (() => void) => {
     const listener = (_: Electron.IpcRendererEvent, snap: BridgeSnapshot) => cb(snap);
     ipcRenderer.on('bridge:update', listener);
