@@ -15,7 +15,8 @@ npm install
 bash scripts/install-vendor.sh
 npm run start          # 빌드 후 Electron
 npm run pack:mac       # macOS 디렉터리 빌드
-npm run pack:win       # Windows portable 설정(크로스 빌드 가능 시)
+npm run pack:win       # Windows portable → EXE/윈도우
+npm run pack:win-setup # Windows 설치 파일(NSIS) → EXE/윈도우
 ```
 
 ## 꼭 지킬 것
