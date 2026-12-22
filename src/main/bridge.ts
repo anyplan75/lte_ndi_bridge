@@ -66,6 +66,8 @@ export class BridgeController {
   private intercom: IntercomClient;
   private intercomStatus = '';
   private intercomMessage: IntercomFloatMessage | null = null;
+  private intercomRoomChoices: Array<{ roomId: string }> = [];
+  private intercomPickedRoomId = '';
 
   constructor(emit: Emit, emitPreview: EmitPreview = () => undefined) {
     this.emit = emit;
@@ -77,6 +79,10 @@ export class BridgeController {
       },
       onMessage: (msg) => {
         this.intercomMessage = msg;
+        this.push();
+      },
+      onNeedRoom: (rooms) => {
+        this.intercomRoomChoices = rooms;
         this.push();
       },
     });
@@ -146,6 +152,7 @@ export class BridgeController {
       estimatedDelayMs: estimateDelayMs(this.settings.latencyMs),
       intercomStatus: this.intercomStatus,
       intercomMessage: this.intercomMessage,
+      intercomRoomChoices: this.intercomRoomChoices,
     };
   }
 
@@ -212,12 +219,23 @@ export class BridgeController {
         partial.intercomAffiliation !== undefined ||
         partial.intercomInviteSecret !== undefined)
     ) {
+      this.intercomPickedRoomId = '';
+      this.intercomRoomChoices = [];
       void this.syncIntercom();
     }
     return this.getSnapshot();
   }
 
-  /** QR 생성 전 네트워크 힌트 갱신 */
+  /** 같은 비밀번호 방이 여러 개일 때 고른 방으로 다시 입장 */
+  async selectIntercomRoom(roomId: string): Promise<BridgeSnapshot> {
+    this.intercomPickedRoomId = String(roomId || '')
+      .trim()
+      .toUpperCase();
+    this.intercomRoomChoices = [];
+    await this.syncIntercom();
+    return this.getSnapshot();
+  }
+
   async refreshNetwork(): Promise<BridgeSnapshot> {
     this.network = await detectNetwork(DEFAULT_RELAY.host);
     preferNdiAdvertiseIp(this.network.lanIp);
@@ -369,6 +387,7 @@ export class BridgeController {
   private async syncIntercom(): Promise<void> {
     this.intercom.stop();
     this.intercomMessage = null;
+    this.intercomRoomChoices = [];
     if (!this.settings.running || !this.settings.intercomEnabled) {
       this.intercomStatus = this.settings.intercomEnabled ? '' : '';
       this.push();
@@ -379,6 +398,7 @@ export class BridgeController {
         nickname: this.settings.intercomNickname,
         affiliation: this.settings.intercomAffiliation,
         inviteSecret: this.settings.intercomInviteSecret,
+        roomId: this.intercomPickedRoomId,
       });
     } catch (e) {
       this.intercomStatus = e instanceof Error ? e.message : '인터컴 연결 실패';
@@ -413,6 +433,8 @@ export class BridgeController {
     this.intercom.stop();
     this.intercomStatus = '';
     this.intercomMessage = null;
+    this.intercomRoomChoices = [];
+    this.intercomPickedRoomId = '';
     this.authBanner = null;
     if (opts?.emit !== false) this.push();
     return this.getSnapshot();

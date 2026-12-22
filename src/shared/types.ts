@@ -138,6 +138,8 @@ export interface BridgeSnapshot {
   estimatedDelayMs: number;
   intercomStatus: string;
   intercomMessage: IntercomFloatMessage | null;
+  /** 같은 비밀번호 방이 여러 개일 때 고를 목록 */
+  intercomRoomChoices: Array<{ roomId: string }>;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {

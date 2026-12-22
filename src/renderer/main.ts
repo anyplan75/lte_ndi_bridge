@@ -46,6 +46,7 @@ declare global {
       removeConnection: (id: string) => Promise<BridgeSnapshot>;
       selectConnection: (id: string) => Promise<BridgeSnapshot>;
       refreshNetwork: () => Promise<BridgeSnapshot>;
+      selectIntercomRoom: (roomId: string) => Promise<BridgeSnapshot>;
       onUpdate: (cb: (s: BridgeSnapshot) => void) => () => void;
       onPreview: (cb: (id: string, jpeg: string) => void) => () => void;
       copyText: (text: string) => Promise<void>;
@@ -346,16 +347,27 @@ function intercomFloatMarkup(): string {
   const msg = snap?.intercomMessage;
   const status = snap?.intercomStatus || '';
   if (!snap?.settings.intercomEnabled) return '';
-  if (!msg && !status) return '';
+  const rooms = snap?.intercomRoomChoices || [];
+  if (!msg && !status && !rooms.length) return '';
   const age = msg ? Date.now() - msg.at : 99999;
   const showMsg = msg && age < 12000;
-  if (!showMsg && !status) return '';
+  if (!showMsg && !status && !rooms.length) return '';
   return `
   <div class="intercom-float" id="intercom-float">
     ${status ? `<div class="intercom-float-status">${esc(status)}</div>` : ''}
     ${
       showMsg
         ? `<div class="intercom-float-msg"><b>${esc(msg!.nickname)}</b> ${esc(msg!.text)}</div>`
+        : ''
+    }
+    ${
+      (snap?.intercomRoomChoices || []).length
+        ? `<div class="intercom-float-rooms">${(snap!.intercomRoomChoices || [])
+            .map(
+              (r) =>
+                `<button type="button" class="btn" data-intercom-room="${esc(r.roomId)}">${esc(r.roomId)}</button>`,
+            )
+            .join('')}</div>`
         : ''
     }
   </div>`;
@@ -418,28 +430,28 @@ function serverModal(): string {
         <button type="button" data-lock="portrait" class="${st.outputLock === 'portrait' ? 'active' : ''}">세로 고정</button>
       </div>
 
-      <p class="sub">스마트인터컴 (기존 앱과 같은 게스트 입장)</p>
+      <p class="sub">스마트인터컴 — 초대 비밀번호만 맞으면 입장합니다</p>
       <label class="field" style="flex-direction:row;align-items:center;gap:8px">
         <input id="intercomEnabled" type="checkbox" ${st.intercomEnabled ? 'checked' : ''} />
         켜기 — 영상팀 메시지를 화면에 띄움
       </label>
+      <label class="field">초대 비밀번호
+        <input id="intercomInviteSecret" type="password" value="${esc(st.intercomInviteSecret)}" placeholder="4자 이상" autocomplete="off" />
+      </label>
       <div class="row-2">
-        <label class="field">이름
-          <input id="intercomNickname" value="${esc(st.intercomNickname)}" placeholder="CAM1" autocomplete="off" />
+        <label class="field">이름 (선택)
+          <input id="intercomNickname" value="${esc(st.intercomNickname)}" placeholder="비우면 NDI" autocomplete="off" />
         </label>
-        <label class="field">초대 비밀번호
-          <input id="intercomInviteSecret" type="password" value="${esc(st.intercomInviteSecret)}" placeholder="4자 이상" autocomplete="off" />
+        <label class="field">소속 (선택)
+          <select id="intercomAffiliation">
+            ${INTERCOM_AFFILIATIONS.map(
+              (o) =>
+                `<option value="${o.id}" ${st.intercomAffiliation === o.id ? 'selected' : ''}>${esc(o.label)}</option>`,
+            ).join('')}
+          </select>
         </label>
       </div>
-      <label class="field">소속
-        <select id="intercomAffiliation">
-          ${INTERCOM_AFFILIATIONS.map(
-            (o) =>
-              `<option value="${o.id}" ${st.intercomAffiliation === o.id ? 'selected' : ''}>${esc(o.label)}</option>`,
-          ).join('')}
-        </select>
-      </label>
-      <p class="text-xs text-mute mb-2">서버 주소는 secrets/intercom.json 에만 둡니다. 비밀번호는 이 기기에만 저장됩니다.</p>
+      <p class="text-xs text-mute mb-2">같은 비밀번호의 방이 여러 개면 전체 시작 후 목록에서 고릅니다. 서버 주소는 secrets/intercom.json 에만 둡니다.</p>
 
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal>닫기</button>
@@ -477,7 +489,7 @@ ${LAN_UNSUPPORTED_KO}
 가로 고정 또는 세로 고정. 전체 시작 전에 고르세요. Cam은 기기 회전에 맞춰 영상을 돌립니다.
 
 <strong>스마트인터컴</strong>
-서버 설정에서 켜고, 기존 인터컴과 같이 초대 비밀번호·이름·소속을 넣은 뒤 전체 시작. 메시지가 화면 위에 뜹니다.</div>
+서버 설정에서 켜고 초대 비밀번호만 넣은 뒤 전체 시작. 이름·소속은 선택. 같은 비밀번호 방이 여러 개면 목록에서 고릅니다. 메시지가 화면 위에 뜹니다.</div>
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal>닫기</button>
       </div>
@@ -628,11 +640,10 @@ function bind(): void {
 
   document.getElementById('btn-run')?.addEventListener('click', async () => {
     if (!snap!.settings.running && snap!.settings.intercomEnabled) {
-      const nick = snap!.settings.intercomNickname.trim();
       const secret = snap!.settings.intercomInviteSecret.trim();
-      if (!nick || secret.length < 4) {
+      if (secret.length < 4) {
         modal = 'server';
-        flash('인터컴을 켜려면 이름과 초대 비밀번호(4자 이상)를 넣고 시작하세요');
+        flash('인터컴을 켜려면 초대 비밀번호(4자 이상)를 넣고 시작하세요');
         render();
         return;
       }
@@ -701,6 +712,14 @@ function bind(): void {
   document.querySelectorAll('button[data-close-modal]').forEach((el) => {
     el.addEventListener('click', () => {
       closeModal();
+      render();
+    });
+  });
+  document.querySelectorAll('button[data-intercom-room]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const roomId = (el as HTMLElement).dataset.intercomRoom || '';
+      if (!roomId) return;
+      snap = await window.lteBridge.selectIntercomRoom(roomId);
       render();
     });
   });
@@ -970,6 +989,7 @@ async function ensureBridge(): Promise<void> {
     estimatedDelayMs: 530,
     intercomStatus: '',
     intercomMessage: null,
+    intercomRoomChoices: [],
   });
   const push = () => {
     const s = snapOf();
@@ -1028,6 +1048,7 @@ async function ensureBridge(): Promise<void> {
       return push();
     },
     refreshNetwork: async () => snapOf(),
+    selectIntercomRoom: async (_roomId: string) => snapOf(),
     onUpdate: (cb) => {
       listeners.push(cb);
       return () => {
@@ -1103,6 +1124,7 @@ function softPatchSnapshot(a: BridgeSnapshot, b: BridgeSnapshot): boolean {
   if (a.authBanner !== b.authBanner || a.localRelayRunning !== b.localRelayRunning) return false;
   if (a.intercomStatus !== b.intercomStatus) return false;
   if (JSON.stringify(a.intercomMessage) !== JSON.stringify(b.intercomMessage)) return false;
+  if (JSON.stringify(a.intercomRoomChoices) !== JSON.stringify(b.intercomRoomChoices)) return false;
   if (a.settings.outputLock !== b.settings.outputLock) return false;
   if (a.settings.intercomEnabled !== b.settings.intercomEnabled) return false;
   if (JSON.stringify(a.network) !== JSON.stringify(b.network)) return false;

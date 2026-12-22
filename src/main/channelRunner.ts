@@ -34,13 +34,13 @@ const PHONE_PATH_ALIASES = ['iphone', 'galaxy', 'android', 'cam', 'cam1', 'cam2'
 /** 가로 고정 기본. 세로 고정이면 러너가 720×1280으로 바꿈 */
 const NDI_W = 1280;
 const NDI_H = 720;
-/** 저지연: 25fps. 너무 느린 리더는 최신 프레임만 남김 */
-const NDI_FPS = 25;
+/** MediaMTX reader too slow 완화: 디코드 목표 15fps (UI·OBS용으로 충분) */
+const NDI_FPS = 15;
 /**
  * 카드 JPEG 프리뷰 최소 간격(ms).
- * 전용 preview IPC + 작은 비트맵 인코딩·previewBusy로 stdout 적체를 막으면서 연속 동기.
+ * 전용 preview IPC + 작은 비트맵 인코딩·previewBusy로 stdout 적체를 막으면서 ~5fps 연속 동기.
  */
-const PREVIEW_INTERVAL_MS = 120;
+const PREVIEW_INTERVAL_MS = 200;
 
 /** BGRA 최근접 축소 — nativeImage에 풀프레임을 넣지 않기 위함 */
 function downscaleBgraNearest(
@@ -482,29 +482,23 @@ export class ChannelRunner {
       const pull = this.pickLocalPull(effectiveReadUrl);
       const timeoutArgs =
         pull.via === 'rtmp' || pull.url.startsWith('rtmp://')
-          ? (['-rw_timeout', '8000000'] as string[])
+          ? (['-rw_timeout', '15000000'] as string[])
           : [];
-      // ffmpeg RTMP 기본 버퍼 3000ms가 체감 지연의 큰 원인
-      const rtmpLowDelay =
-        pull.via === 'rtmp' || pull.url.startsWith('rtmp://')
-          ? (['-rtmp_buffer', '100', '-rtmp_live', '-1'] as string[])
-          : [];
+      // TF35의 짧은 probe·작은 큐는 실기 Cam에서 reader too slow → 검정 프리뷰.
+      // TF34 demux 여유를 되돌림. 가로/세로 고정(outW/outH)은 유지.
       const inputArgs = [
         ...pull.extraArgs,
-        ...rtmpLowDelay,
         '-fflags',
-        'nobuffer',
+        '+genpts+igndts',
         '-flags',
         'low_delay',
-        '-max_delay',
-        '0',
         ...timeoutArgs,
         '-probesize',
-        '32768',
+        '2000000',
         '-analyzeduration',
-        '0',
+        '1000000',
         '-thread_queue_size',
-        '8',
+        '512',
         '-i',
         pull.url,
       ];
@@ -547,15 +541,13 @@ export class ChannelRunner {
         ffmpeg,
         [
           '-fflags',
-          'nobuffer',
+          '+genpts+igndts',
           '-flags',
           'low_delay',
-          '-max_delay',
-          '0',
           '-probesize',
-          '32768',
+          '2000000',
           '-analyzeduration',
-          '0',
+          '1000000',
           '-i',
           `udp://127.0.0.1:${this.udpPort}`,
         ],
