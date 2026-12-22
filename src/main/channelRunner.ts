@@ -37,9 +37,10 @@ const NDI_H = 720;
 const NDI_FPS = 15;
 /**
  * 카드 JPEG 프리뷰 최소 간격(ms).
- * 1500ms는 움직임이 스틸컷처럼 보임. 비동기·previewBusy로 stdout 적체는 막으면서 ~2.5fps.
+ * 1500ms/400ms soft-patch만으로는 버튼 클릭 때만 갱신되는 스틸처럼 보임.
+ * 전용 preview IPC + 비동기·previewBusy로 stdout 적체를 막으면서 ~5fps 연속 동기.
  */
-const PREVIEW_INTERVAL_MS = 400;
+const PREVIEW_INTERVAL_MS = 200;
 
 /**
  * MediaMTX SRT/RTMP read → ffmpeg decode → NDI (koffi + Processing.NDI.Lib).

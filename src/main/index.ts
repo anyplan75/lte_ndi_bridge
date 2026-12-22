@@ -47,8 +47,20 @@ function broadcast(snap: BridgeSnapshot): void {
   }
 }
 
+/** JPEG 프레임만 전송 — 전체 BridgeSnapshot 직렬화 없이 연속 프리뷰 */
+function broadcastPreview(channelId: string, jpeg: string): void {
+  if (quitting || !win || win.isDestroyed()) return;
+  const wc = win.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  try {
+    wc.send('bridge:preview', { id: channelId, jpeg });
+  } catch {
+    /* 창/웹콘텐츠가 이미 파괴된 경우 무시 */
+  }
+}
+
 app.whenReady().then(async () => {
-  bridge = new BridgeController(broadcast);
+  bridge = new BridgeController(broadcast, broadcastPreview);
   await bridge.init();
 
   ipcMain.handle('bridge:get', () => bridge.getSnapshot());

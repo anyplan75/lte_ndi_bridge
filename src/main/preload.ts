@@ -24,5 +24,13 @@ contextBridge.exposeInMainWorld('lteBridge', {
     ipcRenderer.on('bridge:update', listener);
     return () => ipcRenderer.removeListener('bridge:update', listener);
   },
+  /** 연속 JPEG 프리뷰 (전체 스냅샷과 분리) */
+  onPreview: (cb: (id: string, jpeg: string) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, payload: { id: string; jpeg: string }) => {
+      if (payload?.id && payload?.jpeg) cb(payload.id, payload.jpeg);
+    };
+    ipcRenderer.on('bridge:preview', listener);
+    return () => ipcRenderer.removeListener('bridge:preview', listener);
+  },
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('bridge:copy', text),
 });

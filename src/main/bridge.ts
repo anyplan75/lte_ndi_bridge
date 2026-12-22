@@ -27,6 +27,8 @@ const ElectronStore = require('electron-store') as new (opts?: object) => {
 };
 
 type Emit = (snap: BridgeSnapshot) => void;
+/** 카드 JPEG만 가볍게 푸시 (전체 스냅샷 IPC 부담↓ · 연속 프리뷰) */
+type EmitPreview = (channelId: string, jpeg: string) => void;
 
 function emptyChannel(conn: BridgeConnection): ChannelState {
   return {
@@ -54,12 +56,14 @@ export class BridgeController {
   };
   private authBanner: string | null = null;
   private emit: Emit;
+  private emitPreview: EmitPreview;
   /** 연결별 UDP 중계 포트 (SRT→UDP 폴백용) */
   private udpPorts = new Map<string, number>();
   private nextUdp = 5611;
 
-  constructor(emit: Emit) {
+  constructor(emit: Emit, emitPreview: EmitPreview = () => undefined) {
     this.emit = emit;
+    this.emitPreview = emitPreview;
     this.store = new ElectronStore({
       name: 'lte-ndi-bridge-settings',
       defaults: DEFAULT_SETTINGS,
@@ -368,7 +372,10 @@ export class BridgeController {
         } else if (ev.type === 'stats') {
           this.channels[id] = { ...this.channels[id]!, stats: ev.stats };
         } else if (ev.type === 'preview') {
+          // JPEG는 전용 채널로만 UI 갱신 — 전체 스냅샷 push면 렌더러가 클릭 때만 따라옴
           this.channels[id] = { ...this.channels[id]!, previewJpeg: ev.jpeg };
+          this.emitPreview(id, ev.jpeg);
+          return;
         } else if (ev.type === 'clear_error') {
           const cur = this.channels[id]!;
           if (cur.lastError) {
