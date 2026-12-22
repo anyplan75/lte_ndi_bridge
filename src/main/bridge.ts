@@ -226,8 +226,9 @@ export class BridgeController {
       wasRunning &&
       (partial.intercomEnabled !== undefined ||
         partial.intercomNickname !== undefined ||
-        partial.intercomAffiliation !== undefined ||
-        partial.intercomInviteSecret !== undefined)
+        partial.intercomPhone !== undefined ||
+        partial.intercomPassword !== undefined ||
+        partial.intercomAffiliation !== undefined)
     ) {
       this.intercomPickedRoomId = '';
       this.intercomRoomChoices = [];
@@ -455,8 +456,9 @@ export class BridgeController {
     try {
       await this.intercom.start({
         nickname: this.settings.intercomNickname,
+        phone: this.settings.intercomPhone,
+        password: this.settings.intercomPassword,
         affiliation: this.settings.intercomAffiliation,
-        inviteSecret: this.settings.intercomInviteSecret,
         roomId: this.intercomPickedRoomId,
       });
     } catch (e) {

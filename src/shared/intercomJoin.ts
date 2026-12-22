@@ -1,6 +1,6 @@
 /**
- * 스마트인터컴 게스트 입장 매핑.
- * 기존 앱과 동일: 초대 비밀번호로 입장. 이름·소속은 선택.
+ * 스마트인터컴 입장 매핑.
+ * 이름·전화번호·비밀번호로 입장. 소속은 선택.
  * 서버 주소·비밀번호 값은 여기 두지 않습니다.
  */
 import type { IntercomAffiliation } from './types';
@@ -48,4 +48,24 @@ export function intercomJoinSpec(affiliation: IntercomAffiliation): IntercomJoin
 /** 대략 지연 = SRT 버퍼 + 디코드·NDI 여유 */
 export function estimateDelayMs(latencyMs: number, pipelineMs = 280): number {
   return Math.max(0, Math.round(latencyMs + pipelineMs));
+}
+
+/** 전화번호에서 숫자만 남김. 10~11자리가 아니면 빈 문자열 */
+export function digitsPhone(raw: string): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length < 10 || digits.length > 11) return '';
+  return digits;
+}
+
+/** 이름·전화번호·비밀번호가 있어야 입장 */
+export function canJoinIntercom(input: {
+  nickname: string;
+  phone: string;
+  password: string;
+}): boolean {
+  return (
+    input.nickname.trim().length > 0 &&
+    digitsPhone(input.phone).length > 0 &&
+    input.password.trim().length >= 4
+  );
 }

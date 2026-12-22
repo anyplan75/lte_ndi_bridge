@@ -23,7 +23,7 @@ import {
   type LatencyMs,
   type OutputLock,
 } from '../shared/types';
-import { INTERCOM_AFFILIATIONS } from '../shared/intercomJoin';
+import { INTERCOM_AFFILIATIONS, canJoinIntercom } from '../shared/intercomJoin';
 import {
   buildConnectQrForConnection,
   qrToJson,
@@ -443,28 +443,31 @@ function serverModal(): string {
         <button type="button" data-lock="portrait" class="${st.outputLock === 'portrait' ? 'active' : ''}">세로 고정</button>
       </div>
 
-      <p class="sub">스마트인터컴 — 초대 비밀번호만 맞으면 입장합니다</p>
+      <p class="sub">스마트인터컴 — 이름·전화번호·비밀번호로 입장합니다</p>
       <label class="field" style="flex-direction:row;align-items:center;gap:8px">
         <input id="intercomEnabled" type="checkbox" ${st.intercomEnabled ? 'checked' : ''} />
         켜기 — 영상팀 메시지를 화면에 띄움
       </label>
-      <label class="field">초대 비밀번호
-        <input id="intercomInviteSecret" type="password" value="${esc(st.intercomInviteSecret)}" placeholder="4자 이상" autocomplete="off" />
-      </label>
       <div class="row-2">
-        <label class="field">이름 (선택)
-          <input id="intercomNickname" value="${esc(st.intercomNickname)}" placeholder="비우면 NDI" autocomplete="off" />
+        <label class="field">이름
+          <input id="intercomNickname" value="${esc(st.intercomNickname)}" placeholder="필수" autocomplete="off" />
         </label>
-        <label class="field">소속 (선택)
-          <select id="intercomAffiliation">
-            ${INTERCOM_AFFILIATIONS.map(
-              (o) =>
-                `<option value="${o.id}" ${st.intercomAffiliation === o.id ? 'selected' : ''}>${esc(o.label)}</option>`,
-            ).join('')}
-          </select>
+        <label class="field">전화번호
+          <input id="intercomPhone" value="${esc(st.intercomPhone)}" placeholder="숫자 10~11자리" autocomplete="off" />
         </label>
       </div>
-      <p class="text-xs text-mute mb-2">같은 비밀번호의 방이 여러 개면 전체 시작 후 목록에서 고릅니다. 서버 주소는 secrets/intercom.json 에만 둡니다.</p>
+      <label class="field">비밀번호
+        <input id="intercomPassword" type="password" value="${esc(st.intercomPassword)}" placeholder="4자 이상" autocomplete="off" />
+      </label>
+      <label class="field">소속 (선택)
+        <select id="intercomAffiliation">
+          ${INTERCOM_AFFILIATIONS.map(
+            (o) =>
+              `<option value="${o.id}" ${st.intercomAffiliation === o.id ? 'selected' : ''}>${esc(o.label)}</option>`,
+          ).join('')}
+        </select>
+      </label>
+      <p class="text-xs text-mute mb-2">비밀번호와 전화번호가 여러 방에 해당할 때만 전체 시작 후 목록에서 고릅니다. 서버 주소는 secrets/intercom.json 에만 둡니다.</p>
 
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal>닫기</button>
@@ -502,7 +505,7 @@ ${LAN_UNSUPPORTED_KO}
 가로 고정 또는 세로 고정. 전체 시작 전에 고르세요. Cam은 기기 회전에 맞춰 영상을 돌립니다.
 
 <strong>스마트인터컴</strong>
-서버 설정에서 켜고 초대 비밀번호만 넣은 뒤 전체 시작. 이름·소속은 선택. 같은 비밀번호 방이 여러 개면 목록에서 고릅니다. 메시지가 화면 위에 뜹니다.</div>
+서버 설정에서 켜고 이름·전화번호·비밀번호를 넣은 뒤 전체 시작. 소속은 선택. 비밀번호와 전화번호가 여러 방에 해당할 때만 목록에서 고릅니다. 메시지가 화면 위에 뜹니다.</div>
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal>닫기</button>
       </div>
@@ -653,10 +656,15 @@ function bind(): void {
 
   document.getElementById('btn-run')?.addEventListener('click', async () => {
     if (!snap!.settings.running && snap!.settings.intercomEnabled) {
-      const secret = snap!.settings.intercomInviteSecret.trim();
-      if (secret.length < 4) {
+      if (
+        !canJoinIntercom({
+          nickname: snap!.settings.intercomNickname,
+          phone: snap!.settings.intercomPhone,
+          password: snap!.settings.intercomPassword,
+        })
+      ) {
         modal = 'server';
-        flash('인터컴을 켜려면 초대 비밀번호(4자 이상)를 넣고 시작하세요');
+        flash('인터컴을 켜려면 이름·전화번호·비밀번호를 넣고 시작하세요');
         render();
         return;
       }
@@ -836,9 +844,13 @@ function bind(): void {
   intercomNickname?.addEventListener('change', () =>
     void saveField({ intercomNickname: intercomNickname.value }),
   );
-  const intercomInviteSecret = document.getElementById('intercomInviteSecret') as HTMLInputElement | null;
-  intercomInviteSecret?.addEventListener('change', () =>
-    void saveField({ intercomInviteSecret: intercomInviteSecret.value }),
+  const intercomPhone = document.getElementById('intercomPhone') as HTMLInputElement | null;
+  intercomPhone?.addEventListener('change', () =>
+    void saveField({ intercomPhone: intercomPhone.value }),
+  );
+  const intercomPassword = document.getElementById('intercomPassword') as HTMLInputElement | null;
+  intercomPassword?.addEventListener('change', () =>
+    void saveField({ intercomPassword: intercomPassword.value }),
   );
   const intercomAffiliation = document.getElementById('intercomAffiliation') as HTMLSelectElement | null;
   intercomAffiliation?.addEventListener('change', () =>

@@ -1,18 +1,20 @@
 /**
- * 스마트인터컴 게스트 입장 — 기존 앱과 같은 절차.
- * POST /api/join-token { inviteSecret } → Socket.IO room:join → caption:text 수신.
+ * 스마트인터컴 입장 — 기존 앱과 같은 절차.
+ * POST /api/login { name, phone, password } → POST /api/join-token
+ * → Socket.IO room:join(loginToken) → caption:text 수신.
  * 음성(WebRTC)·마이크는 쓰지 않고 메시지만 받습니다.
- * 같은 비밀번호 방이 여러 개면 목록을 돌려 고르게 합니다.
+ * 비밀번호·전화번호가 여러 방에 해당할 때만 목록을 돌려 고르게 합니다.
  */
 import { io, type Socket } from 'socket.io-client';
-import { INTERCOM_AFFILIATIONS, intercomJoinSpec } from '../shared/intercomJoin';
+import { INTERCOM_AFFILIATIONS, canJoinIntercom, digitsPhone, intercomJoinSpec } from '../shared/intercomJoin';
 import type { IntercomAffiliation, IntercomFloatMessage } from '../shared/types';
 import { loadIntercomSignalingUrl } from './intercomSecrets';
 
 export interface IntercomJoinInput {
   nickname: string;
+  phone: string;
+  password: string;
   affiliation: IntercomAffiliation;
-  inviteSecret: string;
   roomId?: string;
 }
 
@@ -35,10 +37,11 @@ export class IntercomClient {
   async start(input: IntercomJoinInput): Promise<void> {
     this.stop();
     this.stopped = false;
-    const nickname = input.nickname.trim() || 'NDI';
-    const secret = input.inviteSecret.trim();
-    if (secret.length < 4) {
-      this.handlers.onStatus('초대 비밀번호를 입력하세요 (4자 이상)');
+    const nickname = input.nickname.trim();
+    const phone = digitsPhone(input.phone);
+    const password = input.password.trim();
+    if (!canJoinIntercom({ nickname, phone, password })) {
+      this.handlers.onStatus('이름·전화번호·비밀번호를 입력하세요');
       return;
     }
     const serverUrl = loadIntercomSignalingUrl();
@@ -48,7 +51,33 @@ export class IntercomClient {
     }
 
     this.handlers.onStatus('인터컴 입장 중…');
-    const payload: { inviteSecret: string; roomId?: string } = { inviteSecret: secret };
+    const loginRes = await fetch(`${serverUrl}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: nickname, phone, password }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const loginBody = (await loginRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      token?: string;
+      name?: string;
+      message?: string;
+    };
+    if (!loginRes.ok || !loginBody.token) {
+      this.handlers.onStatus(
+        loginRes.status === 404
+          ? '인터컴 서버가 이름·전화번호·비밀번호 로그인을 아직 받지 않습니다'
+          : loginBody.message || '이름·전화번호·비밀번호를 확인하세요',
+      );
+      return;
+    }
+    const loginName = (loginBody.name || nickname).trim();
+
+    const payload: { name: string; phone: string; password: string; roomId?: string } = {
+      name: loginName,
+      phone,
+      password,
+    };
     const picked = (input.roomId || '').trim().toUpperCase();
     if (picked) payload.roomId = picked;
     const tokenRes = await fetch(`${serverUrl}/api/join-token`, {
@@ -71,11 +100,11 @@ export class IntercomClient {
         .filter(Boolean)
         .map((roomId) => ({ roomId }));
       this.handlers.onNeedRoom?.(rooms);
-      this.handlers.onStatus(tokenBody.message || '같은 비밀번호의 방이 여러 개입니다. 목록에서 고르세요');
+      this.handlers.onStatus(tokenBody.message || '비밀번호와 전화번호가 여러 방에 해당합니다. 목록에서 고르세요');
       return;
     }
     if (!tokenRes.ok || !tokenBody.token || !tokenBody.roomId) {
-      this.handlers.onStatus(tokenBody.message || '입장 티켓을 받지 못했습니다 (초대 비밀번호 확인)');
+      this.handlers.onStatus(tokenBody.message || '입장 티켓을 받지 못했습니다 (이름·전화번호·비밀번호 확인)');
       return;
     }
 
@@ -111,10 +140,11 @@ export class IntercomClient {
         'room:join',
         {
           roomId: String(tokenBody.roomId).trim().toUpperCase(),
-          nickname,
+          nickname: loginName,
           role: spec.role,
           channel: spec.channel,
           joinToken: tokenBody.token,
+          loginToken: loginBody.token,
           branchPath: spec.branchPath,
         },
         (res: { ok: boolean; message?: string }) => {
@@ -130,7 +160,7 @@ export class IntercomClient {
       return;
     }
 
-    this.handlers.onStatus(`인터컴 연결 · ${nickname} · ${spec.label}`);
+    this.handlers.onStatus(`인터컴 연결 · ${loginName} · ${spec.label}`);
     socket.on('caption:text', (cap: { nickname?: string; text?: string; interim?: boolean }) => {
       const text = (cap?.text || '').trim();
       if (!text) return;

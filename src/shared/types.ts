@@ -92,12 +92,14 @@ export interface AppSettings {
   intercomEnabled: boolean;
   /** 인터컴 닉네임(이름) */
   intercomNickname: string;
+  /** 인터컴 전화번호 — 기기 electron-store에만 저장 */
+  intercomPhone: string;
+  /**
+   * 인터컴 로그인 비밀번호 — 기기 electron-store에만 저장. 코드·git에 넣지 않음.
+   */
+  intercomPassword: string;
   /** 인터컴 소속 */
   intercomAffiliation: IntercomAffiliation;
-  /**
-   * 초대 비밀번호 — 기기 electron-store에만 저장. 코드·git에 넣지 않음.
-   */
-  intercomInviteSecret: string;
 }
 
 /** 연결별 게시·읽기 URL */
@@ -162,8 +164,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   outputLock: 'landscape',
   intercomEnabled: false,
   intercomNickname: '',
+  intercomPhone: '',
+  intercomPassword: '',
   intercomAffiliation: 'crew-video',
-  intercomInviteSecret: '',
 };
 
 /**
