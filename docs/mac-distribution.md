@@ -16,6 +16,7 @@
 ```bash
 npm run pack:mac      # 직접용 dir .app → EXE/맥
 npm run pack:win      # Windows portable → EXE/윈도우
+npm run pack:win-setup # Windows 설치 파일(NSIS) → EXE/윈도우
 npm run pack:mas      # Mac App Store 타깃 (인증서·프로비저닝·ASC 앱 필요)
 npm run pack:mac-dmg  # Developer ID + 공증용 dmg (Developer ID Application 필요)
 ```
