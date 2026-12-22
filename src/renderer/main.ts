@@ -44,6 +44,7 @@ declare global {
       selectConnection: (id: string) => Promise<BridgeSnapshot>;
       refreshNetwork: () => Promise<BridgeSnapshot>;
       onUpdate: (cb: (s: BridgeSnapshot) => void) => () => void;
+      onPreview: (cb: (id: string, jpeg: string) => void) => () => void;
       copyText: (text: string) => Promise<void>;
     };
   }
@@ -587,8 +588,8 @@ function bind(): void {
   document.querySelectorAll('[data-lat]').forEach((el) => {
     el.addEventListener('click', async () => {
       const latencyMs = Number((el as HTMLElement).dataset.lat) as LatencyMs;
+      // soft-patch가 latency 버튼·ms만 갱신 — 카드/프리뷰 리마운트 금지
       snap = await window.lteBridge.updateSettings({ latencyMs });
-      render();
     });
   });
 
@@ -934,8 +935,51 @@ async function ensureBridge(): Promise<void> {
         if (i >= 0) listeners.splice(i, 1);
       };
     },
+    onPreview: () => () => undefined,
     copyText: async () => undefined,
   };
+}
+
+/** 연속 프리뷰: rAF로 프레임 병합 후 img.src만 교체 */
+const pendingPreview = new Map<string, string>();
+let previewRaf = 0;
+
+function queuePreviewFrame(id: string, jpeg: string): void {
+  pendingPreview.set(id, jpeg);
+  if (previewRaf) return;
+  previewRaf = requestAnimationFrame(() => {
+    previewRaf = 0;
+    for (const [cid, data] of pendingPreview) {
+      applyPreviewFrame(cid, data);
+    }
+    pendingPreview.clear();
+  });
+}
+
+function applyPreviewFrame(id: string, jpeg: string): void {
+  if (snap?.channels[id]) {
+    snap = {
+      ...snap,
+      channels: {
+        ...snap.channels,
+        [id]: { ...snap.channels[id]!, previewJpeg: jpeg },
+      },
+    };
+  }
+  const box = document.querySelector(
+    `article.cam-card[data-cam="${CSS.escape(id)}"] [data-preview-box]`,
+  ) as HTMLElement | null;
+  if (!box) return;
+  box.classList.add('has-frame', 'live');
+  let img = box.querySelector(
+    `img.preview-frame[data-preview="${CSS.escape(id)}"]`,
+  ) as HTMLImageElement | null;
+  if (!img) {
+    box.innerHTML = `<img class="preview-frame" data-preview="${esc(id)}" alt="" />`;
+    img = box.querySelector('img.preview-frame') as HTMLImageElement | null;
+  }
+  if (!img) return;
+  img.src = jpeg;
 }
 
 async function boot(): Promise<void> {
@@ -954,6 +998,9 @@ async function boot(): Promise<void> {
     // JPEG·메트릭·latency 단독 변경은 DOM soft-patch — 카드 리마운트 금지
     if (prev && softPatchSnapshot(prev, s)) return;
     render();
+  });
+  window.lteBridge.onPreview((id, jpeg) => {
+    queuePreviewFrame(id, jpeg);
   });
 }
 
