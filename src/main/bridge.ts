@@ -20,6 +20,7 @@ import { IntercomClient } from './intercomClient';
 import { LocalRelay } from './localRelay';
 import { preferNdiAdvertiseIp } from './ndiSend';
 import { detectNetwork } from './network';
+import { loginRelayAccount } from './relayLogin';
 
 // electron-store CJS
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -126,6 +127,10 @@ export class BridgeController {
       selectedConnectionId,
       running: false,
     };
+    // 예전 저장: 테넌트만 있고 로그인 아이디가 없으면 테넌트를 아이디로 보여 줌
+    if (!this.settings.loginId.trim() && this.settings.tenantId.trim()) {
+      this.settings.loginId = this.settings.tenantId.trim();
+    }
     delete (this.settings as { ndiLiveu?: string }).ndiLiveu;
     delete (this.settings as { ndiVidiu?: string }).ndiVidiu;
     for (const c of this.settings.connections) {
@@ -183,6 +188,11 @@ export class BridgeController {
         connections: migrateConnections(partial.connections),
       };
     }
+    // 기본 Relay에서는 화면이 토큰을 직접 넣지 못함. 로그인이 채움.
+    if ((partial.mode || this.settings.mode) !== 'relay-custom') {
+      const { token: _omitToken, tenantId: _omitTenant, ...safe } = partial;
+      partial = safe;
+    }
     this.settings = { ...this.settings, ...partial, running: this.settings.running };
 
     // Direct 요청은 거부 — 외부 Relay만 허용(LAN 경고는 렌더러에서 표시)
@@ -196,12 +206,12 @@ export class BridgeController {
     ) {
       if (this.authBanner?.includes('내부망')) this.authBanner = null;
     }
-    // Relay 토큰을 채우면 인증 배너만 먼저 지움(재시작은 전체 시작)
+    // 로그인되면 인증 배너만 먼저 지움(재시작은 전체 시작)
     if (
       this.settings.mode !== 'direct' &&
       this.settings.tenantId.trim() &&
       this.settings.token.trim() &&
-      this.authBanner?.includes('구독 토큰')
+      (this.authBanner?.includes('구독 토큰') || this.authBanner?.includes('로그인'))
     ) {
       this.authBanner = null;
     }
@@ -233,6 +243,55 @@ export class BridgeController {
       .toUpperCase();
     this.intercomRoomChoices = [];
     await this.syncIntercom();
+    return this.getSnapshot();
+  }
+
+  /** 기본 Relay: 아이디·비밀번호로 서버에서 토큰을 받아 기기에만 저장 */
+  async login(id: string, password: string): Promise<BridgeSnapshot> {
+    const loginId = String(id || '').trim();
+    this.settings.loginId = loginId;
+
+    if (this.settings.mode === 'relay-custom') {
+      const pass = String(password || '');
+      if (!loginId || !pass.trim()) {
+        this.authBanner = '아이디와 비밀번호를 입력하세요';
+        this.persistSettings();
+        this.push();
+        return this.getSnapshot();
+      }
+      this.settings.tenantId = loginId;
+      this.settings.token = pass;
+      this.authBanner = null;
+      this.persistSettings();
+      this.push();
+      return this.getSnapshot();
+    }
+
+    const result = await loginRelayAccount(loginId, String(password || ''));
+    if (!result.ok) {
+      this.authBanner = result.error;
+      this.persistSettings();
+      this.push();
+      return this.getSnapshot();
+    }
+    this.settings.tenantId = result.tenantId;
+    this.settings.token = result.token;
+    this.authBanner = null;
+    this.persistSettings();
+    this.push();
+    return this.getSnapshot();
+  }
+
+  /** 이 기기에서만 로그아웃. 서버 계정은 그대로 */
+  logout(): BridgeSnapshot {
+    this.settings.token = '';
+    this.settings.tenantId = '';
+    this.authBanner = null;
+    if (this.settings.running) {
+      void this.stop();
+    }
+    this.persistSettings();
+    this.push();
     return this.getSnapshot();
   }
 
@@ -365,7 +424,7 @@ export class BridgeController {
     } else {
       this.localRelay.stop();
       if (!this.settings.tenantId.trim() || !this.settings.token.trim()) {
-        this.authBanner = '인증 실패 (구독 토큰 확인 필요)';
+        this.authBanner = '서버 설정에서 아이디·비밀번호로 로그인하세요';
         for (const c of this.settings.connections) {
           this.channels[c.id] = { ...emptyChannel(c), led: 'auth_failed' };
         }
@@ -486,7 +545,7 @@ export class BridgeController {
             this.persistSettings();
           }
         } else if (ev.type === 'auth_failed') {
-          this.authBanner = '인증 실패 (구독 토큰 확인 필요)';
+          this.authBanner = '인증 실패 (아이디·비밀번호로 다시 로그인하세요)';
           this.channels[id] = {
             ...this.channels[id]!,
             led: 'auth_failed',

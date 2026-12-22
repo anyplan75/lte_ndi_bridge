@@ -19,6 +19,9 @@ contextBridge.exposeInMainWorld('lteBridge', {
   selectConnection: (id: string): Promise<BridgeSnapshot> =>
     ipcRenderer.invoke('bridge:selectConnection', id),
   refreshNetwork: (): Promise<BridgeSnapshot> => ipcRenderer.invoke('bridge:refreshNetwork'),
+  login: (id: string, password: string): Promise<BridgeSnapshot> =>
+    ipcRenderer.invoke('bridge:login', id, password),
+  logout: (): Promise<BridgeSnapshot> => ipcRenderer.invoke('bridge:logout'),
   selectIntercomRoom: (roomId: string): Promise<BridgeSnapshot> =>
     ipcRenderer.invoke('bridge:selectIntercomRoom', roomId),
   onUpdate: (cb: (s: BridgeSnapshot) => void): (() => void) => {

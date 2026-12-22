@@ -7,6 +7,8 @@ release/
 secrets/*
 !secrets/.gitkeep
 !secrets/intercom.example.json
+!secrets/login.example.json
+!secrets/login-accounts.example.json
 config/local.json
 EXE/
 vendor/darwin/bin/**

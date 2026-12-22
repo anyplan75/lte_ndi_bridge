@@ -46,6 +46,8 @@ declare global {
       removeConnection: (id: string) => Promise<BridgeSnapshot>;
       selectConnection: (id: string) => Promise<BridgeSnapshot>;
       refreshNetwork: () => Promise<BridgeSnapshot>;
+      login: (id: string, password: string) => Promise<BridgeSnapshot>;
+      logout: () => Promise<BridgeSnapshot>;
       selectIntercomRoom: (roomId: string) => Promise<BridgeSnapshot>;
       onUpdate: (cb: (s: BridgeSnapshot) => void) => () => void;
       onPreview: (cb: (id: string, jpeg: string) => void) => () => void;
@@ -124,7 +126,7 @@ function serverDotClass(s: BridgeSnapshot): string {
   }
   if (s.authBanner) return 'bc-status-dot err';
   if (s.settings.running) return 'bc-status-dot ok';
-  if (s.settings.tenantId && s.settings.token) return 'bc-status-dot warn';
+  if (relayCredentialsReady(s.settings)) return 'bc-status-dot warn';
   return 'bc-status-dot';
 }
 
@@ -398,14 +400,25 @@ function serverModal(): string {
         <button type="button" data-relay="relay-default" class="${st.mode !== 'relay-custom' ? 'active' : ''}">기본(Oracle)</button>
         <button type="button" data-relay="relay-custom" class="${st.mode === 'relay-custom' ? 'active' : ''}">전용 서버</button>
       </div>
-      <div class="row-2">
-        <label class="field">테넌트 ID
-          <input id="tenant" value="${esc(st.tenantId)}" placeholder="demo_user" autocomplete="off" />
+      ${
+        relayCredentialsReady(st)
+          ? `<div class="banner" style="margin-bottom:10px">로그인됨 · 아이디 <b>${esc(st.loginId || st.tenantId)}</b> · 연결 키는 앱이 보관합니다.</div>
+      <div class="modal-actions" style="justify-content:flex-start;margin-bottom:10px">
+        <button type="button" class="btn" id="btn-logout">로그아웃</button>
+      </div>`
+          : `<div class="row-2">
+        <label class="field">아이디
+          <input id="loginId" value="${esc(st.loginId || st.tenantId)}" placeholder="아이디" autocomplete="username" />
         </label>
-        <label class="field">토큰
-          <input id="token" type="password" value="${esc(st.token)}" placeholder="구독 토큰" autocomplete="off" />
+        <label class="field">비밀번호
+          <input id="loginPassword" type="password" value="" placeholder="비밀번호" autocomplete="current-password" />
         </label>
       </div>
+      <p class="text-xs text-mute mb-2">새 설치에서도 아이디·비밀번호만 넣으면 됩니다. 연결 키는 서버가 앱에 넘깁니다.</p>
+      <div class="modal-actions" style="justify-content:flex-start;margin-bottom:10px">
+        <button type="button" class="btn primary" id="btn-login">로그인</button>
+      </div>`
+      }
       ${
         st.mode === 'relay-custom'
           ? `
@@ -471,7 +484,7 @@ ${LAN_UNSUPPORTED_KO}
 
 <strong>외부 Relay (기본)</strong>
 아이폰 등 Cam이 LTE·5G·외부망에서 Oracle(또는 전용) 공개 호스트로 송출 → Bridge가 NDI.
-서버 설정에 테넌트·토큰 필수. QR에는 공개 Relay 호스트만 들어갑니다.
+서버 설정에서 아이디·비밀번호로 로그인. 연결 키는 앱·서버가 관리. QR에는 공개 Relay 호스트만 들어갑니다.
 
 <strong>카메라 추가</strong>
 이름 + NDI 출력명만 입력하면 즉시 생성. 기기 프리셋은 카드「설정」고급에서.
@@ -529,7 +542,7 @@ function qrModal(): string {
       <p class="sub">${esc(conn.label)} · ${esc(conn.ndiName)} · ${esc(qrModeLabel || '외부 Relay')}</p>
       ${
         !credsOk
-          ? `<div class="banner" style="margin-bottom:10px">Relay 테넌트·토큰을 서버 설정에 입력하세요. 사설 LAN QR은 만들지 않습니다.</div>`
+          ? `<div class="banner" style="margin-bottom:10px">서버 설정에서 아이디·비밀번호로 로그인하세요. 사설 LAN QR은 만들지 않습니다.</div>`
           : ''
       }
       <div class="banner" style="margin-bottom:10px">${esc(LAN_UNSUPPORTED_KO)}</div>
@@ -545,13 +558,13 @@ function qrModal(): string {
         ${
           credsOk && qrDataUrl
             ? `<img src="${qrDataUrl}" alt="연결 QR" />`
-            : `<span class="text-mute text-xs">${credsOk ? '생성 중…' : '테넌트·토큰 입력 후 QR 표시'}</span>`
+            : `<span class="text-mute text-xs">${credsOk ? '생성 중…' : '로그인 후 QR 표시'}</span>`
         }
       </div>
       ${
         qrPublishUrl
           ? `<p class="text-xs font-mono text-mute break-all mb-2">${esc(qrPublishUrl)}</p>`
-          : `<p class="text-xs text-mute mb-2">유효한 게시 URL이 없습니다. 서버 설정에서 Relay 테넌트·토큰을 입력하세요.</p>`
+          : `<p class="text-xs text-mute mb-2">유효한 게시 URL이 없습니다. 서버 설정에서 아이디·비밀번호로 로그인하세요.</p>`
       }
       ${qrNote ? `<p class="text-xs text-mute mb-2">${esc(qrNote)}</p>` : ''}
       <div class="modal-actions" style="justify-content:space-between">
@@ -785,10 +798,26 @@ function bind(): void {
     render();
   };
 
-  const tenant = document.getElementById('tenant') as HTMLInputElement | null;
-  tenant?.addEventListener('change', () => void saveField({ tenantId: tenant.value }));
-  const token = document.getElementById('token') as HTMLInputElement | null;
-  token?.addEventListener('change', () => void saveField({ token: token.value }));
+  document.getElementById('btn-login')?.addEventListener('click', async () => {
+    const idEl = document.getElementById('loginId') as HTMLInputElement | null;
+    const pwEl = document.getElementById('loginPassword') as HTMLInputElement | null;
+    const id = (idEl?.value || '').trim();
+    const password = pwEl?.value || '';
+    if (!id || !password) {
+      flash('아이디와 비밀번호를 입력하세요');
+      return;
+    }
+    snap = await window.lteBridge.login(id, password);
+    if (pwEl) pwEl.value = '';
+    if (relayCredentialsReady(snap.settings)) flash('로그인됨');
+    else flash(snap.authBanner || '로그인 실패');
+    render();
+  });
+  document.getElementById('btn-logout')?.addEventListener('click', async () => {
+    snap = await window.lteBridge.logout();
+    flash('로그아웃됨');
+    render();
+  });
   const customHost = document.getElementById('customHost') as HTMLInputElement | null;
   customHost?.addEventListener('change', () => void saveField({ customHost: customHost.value }));
   const customSrt = document.getElementById('customSrt') as HTMLInputElement | null;
@@ -1048,6 +1077,19 @@ async function ensureBridge(): Promise<void> {
       return push();
     },
     refreshNetwork: async () => snapOf(),
+    login: async (id, password) => {
+      settings = {
+        ...settings,
+        loginId: id,
+        tenantId: id,
+        token: password ? 'mock-token' : '',
+      };
+      return push();
+    },
+    logout: async () => {
+      settings = { ...settings, tenantId: '', token: '' };
+      return push();
+    },
     selectIntercomRoom: async (_roomId: string) => snapOf(),
     onUpdate: (cb) => {
       listeners.push(cb);
@@ -1106,6 +1148,7 @@ async function boot(): Promise<void> {
     cardPresetDevice = last;
     cardPresetCompany = companyIdForDevice(last);
   }
+  if (!relayCredentialsReady(snap.settings)) modal = 'server';
   render();
   window.lteBridge.onUpdate((s) => {
     const prev = snap;
