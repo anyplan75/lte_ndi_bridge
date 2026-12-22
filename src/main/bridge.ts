@@ -226,6 +226,8 @@ export class BridgeController {
       wasRunning &&
       (partial.intercomEnabled !== undefined ||
         partial.intercomNickname !== undefined ||
+        partial.intercomPhone !== undefined ||
+        partial.intercomPassword !== undefined ||
         partial.intercomAffiliation !== undefined ||
         partial.intercomInviteSecret !== undefined)
     ) {
@@ -455,6 +457,8 @@ export class BridgeController {
     try {
       await this.intercom.start({
         nickname: this.settings.intercomNickname,
+        phone: this.settings.intercomPhone,
+        password: this.settings.intercomPassword,
         affiliation: this.settings.intercomAffiliation,
         inviteSecret: this.settings.intercomInviteSecret,
         roomId: this.intercomPickedRoomId,
