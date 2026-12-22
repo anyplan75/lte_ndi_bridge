@@ -137,7 +137,7 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
     },
-    "buildVersion": "37"
+    "buildVersion": "38"
   },
   "allowScripts": {
     "electron@33.4.11": true,
