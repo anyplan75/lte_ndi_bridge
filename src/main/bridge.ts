@@ -120,12 +120,28 @@ export class BridgeController {
   getSnapshot(): BridgeSnapshot {
     return {
       settings: this.settings,
-      channels: this.channels,
+      // JPEG data URL은 스냅샷에서 제외 — stats/log push마다 거대 문자열이 IPC를 막아
+      // 전용 bridge:preview 연속 갱신이 스틸처럼 보이게 됨. UI는 onPreview만 사용.
+      channels: this.channelsWithoutPreview(),
       network: this.network,
       urls: buildUrls(this.settings, this.network),
       authBanner: this.authBanner,
       localRelayRunning: this.localRelay.running,
     };
+  }
+
+  /** 스냅샷용: previewJpeg 제거 복사 */
+  private channelsWithoutPreview(): BridgeSnapshot['channels'] {
+    const out: BridgeSnapshot['channels'] = {};
+    for (const [id, ch] of Object.entries(this.channels)) {
+      if (ch.previewJpeg === undefined) {
+        out[id] = ch;
+        continue;
+      }
+      const { previewJpeg: _omit, ...rest } = ch;
+      out[id] = rest;
+    }
+    return out;
   }
 
   private push(): void {
