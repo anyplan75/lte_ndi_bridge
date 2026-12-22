@@ -85,7 +85,7 @@ export function buildConnectQrForConnection(opts: {
   if (!relayCredentialsReady(relaySettings)) {
     const { host, srtPort, rtmpPort } = resolveRelayHost(relaySettings);
     const relayHost = host && host !== '127.0.0.1' ? host : DEFAULT_RELAY.host;
-    const note = `${conn.label} · Relay 테넌트·토큰이 필요합니다. 사설 LAN QR은 만들지 않습니다.${lanBlockedNote || ` (${LAN_UNSUPPORTED_KO})`}`;
+    const note = `${conn.label} · 서버 설정에서 아이디·비밀번호로 로그인하세요. 사설 LAN QR은 만들지 않습니다.${lanBlockedNote || ` (${LAN_UNSUPPORTED_KO})`}`;
     if (pubProto === 'srt') {
       return {
         v: 1,

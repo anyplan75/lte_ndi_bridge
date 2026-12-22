@@ -21,6 +21,7 @@ npm run pack:win       # Windows portable 설정(크로스 빌드 가능 시)
 ## 꼭 지킬 것
 
 - SSH 개인키·구독 토큰·비밀번호는 코드/git에 넣지 않습니다. `secrets/` 와 `.gitignore` 확인.
+- 사용자는 아이디·비밀번호만 입력합니다. 테넌트 토큰은 로그인 서버·앱이 관리합니다.
 - Firebase/n8n 이름표가 생기면 `[LTE_NDI_Bridge]_` 말머리.
 - Oracle SSH는 Tailscale(`instance-20260803-n8n` / `100.100.8.84`) + `opc` 사용자 우선.
 - 앱 기본 Relay 공개 주소는 LTE 현장용 **공개 IP**. 관리 SSH만 Tailscale.

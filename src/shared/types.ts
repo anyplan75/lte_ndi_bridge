@@ -59,9 +59,11 @@ export interface AppSettings {
   mode: BridgeMode;
   latencyMs: LatencyMs;
   running: boolean;
-  /** Relay 구독 테넌트(스트림 키 사용자명) */
+  /** 로그인 아이디(화면에 보임). 기본 Relay에서는 서버가 테넌트와 맞춤 */
+  loginId: string;
+  /** Relay 구독 테넌트(스트림 키 사용자명) — 로그인 후 서버가 채움 */
   tenantId: string;
-  /** Relay 구독 토큰(비밀번호) — 로컬 저장만 */
+  /** Relay 구독 토큰 — 로그인 후 앱이 보관. 화면·코드에 적지 않음 */
   token: string;
   /** 전용 서버 */
   customHost: string;
@@ -147,6 +149,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   mode: 'relay-default',
   latencyMs: 250,
   running: false,
+  loginId: '',
   tenantId: '',
   token: '',
   customHost: '',
@@ -193,6 +196,11 @@ export const DEFAULT_RELAY = {
   /** 공개 RTMP(하드웨어). OCI Security List에 1935 열리면 1935로 되돌림 */
   rtmpPort: 5678,
   label: 'Oracle LTE Relay',
+  /**
+   * 아이디·비밀번호 로그인 주소(비밀 아님).
+   * 성공하면 서버가 테넌트·토큰을 앱에만 넘김.
+   */
+  loginUrl: 'https://juns-macmini.tail894959.ts.net:8443',
 };
 
 export type { BridgeConnection, DeviceTypeId, StreamProtocol };

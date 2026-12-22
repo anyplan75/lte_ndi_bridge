@@ -79,6 +79,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('bridge:removeConnection', (_e, id: string) => bridge.removeConnection(id));
   ipcMain.handle('bridge:selectConnection', (_e, id: string) => bridge.selectConnection(id));
   ipcMain.handle('bridge:refreshNetwork', () => bridge.refreshNetwork());
+  ipcMain.handle('bridge:login', (_e, id: string, password: string) => bridge.login(id, password));
+  ipcMain.handle('bridge:logout', () => bridge.logout());
   ipcMain.handle('bridge:selectIntercomRoom', (_e, roomId: string) => bridge.selectIntercomRoom(roomId));
   ipcMain.handle('bridge:copy', (_e, text: string) => {
     clipboard.writeText(text);
