@@ -19,8 +19,11 @@ import {
   type BridgeMode,
   type BridgeSnapshot,
   type ChannelLed,
+  type IntercomAffiliation,
   type LatencyMs,
+  type OutputLock,
 } from '../shared/types';
+import { INTERCOM_AFFILIATIONS } from '../shared/intercomJoin';
 import {
   buildConnectQrForConnection,
   qrToJson,
@@ -217,12 +220,17 @@ function render(): void {
       <span class="${serverDotClass(snap)}" title="서버 상태"></span>
       <span class="text-xs text-mute whitespace-nowrap">${esc(serverStatusText(snap))}</span>
       <div class="bc-seg" id="latency">
-        ${([250, 500, 1000] as LatencyMs[])
+        ${([120, 250, 500, 1000] as LatencyMs[])
           .map(
             (ms) =>
               `<button type="button" data-lat="${ms}" class="${st.latencyMs === ms ? 'active' : ''}">${ms}ms</button>`,
           )
           .join('')}
+      </div>
+      <span class="text-xs text-mute whitespace-nowrap" id="delay-est" title="SRT 버퍼 + 디코드 여유">약 ${snap.estimatedDelayMs}ms</span>
+      <div class="bc-seg" id="orient">
+        <button type="button" data-lock="landscape" class="${st.outputLock !== 'portrait' ? 'active' : ''}">가로 고정</button>
+        <button type="button" data-lock="portrait" class="${st.outputLock === 'portrait' ? 'active' : ''}">세로 고정</button>
       </div>
     </div>
     <div class="bc-header-right">
@@ -251,6 +259,7 @@ function render(): void {
   </main>
 
   ${modalMarkup()}
+  ${intercomFloatMarkup()}
   ${copyFlash ? `<div class="flash">${esc(copyFlash)}</div>` : ''}
   `;
 
@@ -292,7 +301,7 @@ function cameraCard(
       </div>
     </div>
     <div class="cam-preview-row">
-      <div class="cam-preview ${liveUi ? 'live' : ''}${latestPreviewJpeg.get(c.id) ? ' has-frame' : ''}" data-preview-box>
+      <div class="cam-preview ${snap?.settings.outputLock === 'portrait' ? 'portrait' : ''} ${liveUi ? 'live' : ''}${latestPreviewJpeg.get(c.id) ? ' has-frame' : ''}" data-preview-box>
         ${
           latestPreviewJpeg.get(c.id)
             ? `<img class="preview-frame" data-preview="${esc(c.id)}" src="${latestPreviewJpeg.get(c.id)}" alt="" />`
@@ -316,7 +325,7 @@ function cameraCard(
       <span>|</span>
       <span><b data-m="kbps">${esc(String(br))}</b> kbps</span>
       <span>|</span>
-      <span><b data-m="lat">${latencyMs}</b> ms</span>
+      <span><b data-m="lat">${stats.delayMs || latencyMs}</b> ms</span>
     </div>
     ${
       ch?.lastError && !liveUi
@@ -331,6 +340,25 @@ function cameraCard(
       <span class="text-[11px] text-mute font-mono">${esc(c.protocol.toUpperCase())}/${esc(c.path)}</span>
     </div>
   </article>`;
+}
+
+function intercomFloatMarkup(): string {
+  const msg = snap?.intercomMessage;
+  const status = snap?.intercomStatus || '';
+  if (!snap?.settings.intercomEnabled) return '';
+  if (!msg && !status) return '';
+  const age = msg ? Date.now() - msg.at : 99999;
+  const showMsg = msg && age < 12000;
+  if (!showMsg && !status) return '';
+  return `
+  <div class="intercom-float" id="intercom-float">
+    ${status ? `<div class="intercom-float-status">${esc(status)}</div>` : ''}
+    ${
+      showMsg
+        ? `<div class="intercom-float-msg"><b>${esc(msg!.nickname)}</b> ${esc(msg!.text)}</div>`
+        : ''
+    }
+  </div>`;
 }
 
 function modalMarkup(): string {
@@ -384,6 +412,35 @@ function serverModal(): string {
       }
       <p class="text-xs text-mute mb-2">진단용 LAN ${esc(net.lanIp || '—')} · Tailscale ${esc(net.tailscaleIp || '—')} (QR·연결에 쓰지 않음)</p>
 
+      <p class="sub" style="margin-top:8px">출력 방향 (전체 시작 전에 고름)</p>
+      <div class="bc-seg mb-3" id="orient-modal">
+        <button type="button" data-lock="landscape" class="${st.outputLock !== 'portrait' ? 'active' : ''}">가로 고정</button>
+        <button type="button" data-lock="portrait" class="${st.outputLock === 'portrait' ? 'active' : ''}">세로 고정</button>
+      </div>
+
+      <p class="sub">스마트인터컴 (기존 앱과 같은 게스트 입장)</p>
+      <label class="field" style="flex-direction:row;align-items:center;gap:8px">
+        <input id="intercomEnabled" type="checkbox" ${st.intercomEnabled ? 'checked' : ''} />
+        켜기 — 영상팀 메시지를 화면에 띄움
+      </label>
+      <div class="row-2">
+        <label class="field">이름
+          <input id="intercomNickname" value="${esc(st.intercomNickname)}" placeholder="CAM1" autocomplete="off" />
+        </label>
+        <label class="field">초대 비밀번호
+          <input id="intercomInviteSecret" type="password" value="${esc(st.intercomInviteSecret)}" placeholder="4자 이상" autocomplete="off" />
+        </label>
+      </div>
+      <label class="field">소속
+        <select id="intercomAffiliation">
+          ${INTERCOM_AFFILIATIONS.map(
+            (o) =>
+              `<option value="${o.id}" ${st.intercomAffiliation === o.id ? 'selected' : ''}>${esc(o.label)}</option>`,
+          ).join('')}
+        </select>
+      </label>
+      <p class="text-xs text-mute mb-2">서버 주소는 secrets/intercom.json 에만 둡니다. 비밀번호는 이 기기에만 저장됩니다.</p>
+
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal>닫기</button>
       </div>
@@ -414,7 +471,13 @@ ${LAN_UNSUPPORTED_KO}
 카드 하단 토글. OFF면 해당 채널 송출·디코드 중지.
 
 <strong>지연 버퍼</strong>
-헤더 250/500/1000ms. SRT·안정성 우선이면 500~1000.</div>
+헤더 120/250/500/1000ms. 기본 250ms. 끊기면 500~1000으로 올리세요. 헤더에 대략 지연이 보입니다.
+
+<strong>출력 방향</strong>
+가로 고정 또는 세로 고정. 전체 시작 전에 고르세요. Cam은 기기 회전에 맞춰 영상을 돌립니다.
+
+<strong>스마트인터컴</strong>
+서버 설정에서 켜고, 기존 인터컴과 같이 초대 비밀번호·이름·소속을 넣은 뒤 전체 시작. 메시지가 화면 위에 뜹니다.</div>
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal>닫기</button>
       </div>
@@ -564,6 +627,16 @@ function bind(): void {
   if (!snap) return;
 
   document.getElementById('btn-run')?.addEventListener('click', async () => {
+    if (!snap!.settings.running && snap!.settings.intercomEnabled) {
+      const nick = snap!.settings.intercomNickname.trim();
+      const secret = snap!.settings.intercomInviteSecret.trim();
+      if (!nick || secret.length < 4) {
+        modal = 'server';
+        flash('인터컴을 켜려면 이름과 초대 비밀번호(4자 이상)를 넣고 시작하세요');
+        render();
+        return;
+      }
+    }
     snap = snap!.settings.running ? await window.lteBridge.stop() : await window.lteBridge.start();
     render();
   });
@@ -588,8 +661,16 @@ function bind(): void {
   document.querySelectorAll('[data-lat]').forEach((el) => {
     el.addEventListener('click', async () => {
       const latencyMs = Number((el as HTMLElement).dataset.lat) as LatencyMs;
-      // soft-patch가 latency 버튼·ms만 갱신 — 카드/프리뷰 리마운트 금지
       snap = await window.lteBridge.updateSettings({ latencyMs });
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-lock]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const outputLock = ((el as HTMLElement).dataset.lock || 'landscape') as OutputLock;
+      snap = await window.lteBridge.updateSettings({ outputLock });
+      render();
     });
   });
 
@@ -698,6 +779,22 @@ function bind(): void {
   const customRtmp = document.getElementById('customRtmp') as HTMLInputElement | null;
   customRtmp?.addEventListener('change', () =>
     void saveField({ customRtmpPort: Number(customRtmp.value) || 1935 }),
+  );
+  const intercomEnabled = document.getElementById('intercomEnabled') as HTMLInputElement | null;
+  intercomEnabled?.addEventListener('change', () =>
+    void saveField({ intercomEnabled: intercomEnabled.checked }),
+  );
+  const intercomNickname = document.getElementById('intercomNickname') as HTMLInputElement | null;
+  intercomNickname?.addEventListener('change', () =>
+    void saveField({ intercomNickname: intercomNickname.value }),
+  );
+  const intercomInviteSecret = document.getElementById('intercomInviteSecret') as HTMLInputElement | null;
+  intercomInviteSecret?.addEventListener('change', () =>
+    void saveField({ intercomInviteSecret: intercomInviteSecret.value }),
+  );
+  const intercomAffiliation = document.getElementById('intercomAffiliation') as HTMLSelectElement | null;
+  intercomAffiliation?.addEventListener('change', () =>
+    void saveField({ intercomAffiliation: intercomAffiliation.value as IntercomAffiliation }),
   );
 
   // —— 추가 모달 ——
@@ -870,6 +967,9 @@ async function ensureBridge(): Promise<void> {
     },
     authBanner: null,
     localRelayRunning: true,
+    estimatedDelayMs: 530,
+    intercomStatus: '',
+    intercomMessage: null,
   });
   const push = () => {
     const s = snapOf();
@@ -1001,6 +1101,10 @@ async function boot(): Promise<void> {
 /** settings/network/채널 골격이 같고 표시만 바뀌면 soft-patch 후 true */
 function softPatchSnapshot(a: BridgeSnapshot, b: BridgeSnapshot): boolean {
   if (a.authBanner !== b.authBanner || a.localRelayRunning !== b.localRelayRunning) return false;
+  if (a.intercomStatus !== b.intercomStatus) return false;
+  if (JSON.stringify(a.intercomMessage) !== JSON.stringify(b.intercomMessage)) return false;
+  if (a.settings.outputLock !== b.settings.outputLock) return false;
+  if (a.settings.intercomEnabled !== b.settings.intercomEnabled) return false;
   if (JSON.stringify(a.network) !== JSON.stringify(b.network)) return false;
 
   const sa = a.settings;
@@ -1036,6 +1140,8 @@ function softPatchSnapshot(a: BridgeSnapshot, b: BridgeSnapshot): boolean {
     document.querySelectorAll('[data-m="lat"]').forEach((el) => {
       el.textContent = String(sb.latencyMs);
     });
+    const delayEst = document.getElementById('delay-est');
+    if (delayEst) delayEst.textContent = `약 ${b.estimatedDelayMs}ms`;
   }
 
   for (const id of ids) {

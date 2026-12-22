@@ -1,7 +1,9 @@
 # 로컬 Direct 모드 — 인증 없음(현장 LAN/Tailscale 전용)
 logLevel: info
-readTimeout: 20s
-writeTimeout: 20s
+readTimeout: 10s
+writeTimeout: 10s
+# 느린 리더가 쌓아 두는 송신 큐. 기본 512는 수 초 지연이 될 수 있음
+writeQueueSize: 64
 authMethod: internal
 authInternalUsers:
   - user: any
@@ -20,7 +22,7 @@ rtmp: true
 rtmpAddress: :1935
 srt: true
 srtAddress: :8890
-srtMinLatency: 120ms
+srtMinLatency: 80ms
 # 로컬 ffmpeg 읽기는 RTSP(8554) 우선 — RTMP 재읽기보다 큐 적체가 적음
 rtsp: true
 rtspAddress: :8554

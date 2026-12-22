@@ -118,7 +118,8 @@ export class NdiBgraSender {
     this.inst = this.api.send_create({
       p_ndi_name: this.name,
       p_groups: null,
-      clock_video: true,
+      // 시계 맞춤을 끄면 프레임이 오는 대로 보냄 → 누적 지연 감소
+      clock_video: false,
       clock_audio: false,
     });
     if (!this.inst) throw new Error(`NDI 송신기 생성 실패: ${this.name}`);
