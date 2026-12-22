@@ -292,10 +292,10 @@ function cameraCard(
       </div>
     </div>
     <div class="cam-preview-row">
-      <div class="cam-preview ${liveUi ? 'live' : ''}${ch?.previewJpeg ? ' has-frame' : ''}" data-preview-box>
+      <div class="cam-preview ${liveUi ? 'live' : ''}${latestPreviewJpeg.get(c.id) ? ' has-frame' : ''}" data-preview-box>
         ${
-          ch?.previewJpeg
-            ? `<img class="preview-frame" data-preview="${esc(c.id)}" src="${ch.previewJpeg}" alt="" />`
+          latestPreviewJpeg.get(c.id)
+            ? `<img class="preview-frame" data-preview="${esc(c.id)}" src="${latestPreviewJpeg.get(c.id)}" alt="" />`
             : liveUi
               ? `<span class="preview-label">디코드 중…</span>`
               : `<span class="preview-label">${c.enabled ? '신호 대기' : 'NDI 꺼짐'}</span>`
@@ -942,6 +942,8 @@ async function ensureBridge(): Promise<void> {
 
 /** 연속 프리뷰: rAF로 프레임 병합 후 img.src만 교체 */
 const pendingPreview = new Map<string, string>();
+/** 스냅샷에 JPEG를 안 실으므로 full render()용 최신 프레임 캐시 */
+const latestPreviewJpeg = new Map<string, string>();
 let previewRaf = 0;
 
 function queuePreviewFrame(id: string, jpeg: string): void {
@@ -957,15 +959,7 @@ function queuePreviewFrame(id: string, jpeg: string): void {
 }
 
 function applyPreviewFrame(id: string, jpeg: string): void {
-  if (snap?.channels[id]) {
-    snap = {
-      ...snap,
-      channels: {
-        ...snap.channels,
-        [id]: { ...snap.channels[id]!, previewJpeg: jpeg },
-      },
-    };
-  }
+  latestPreviewJpeg.set(id, jpeg);
   const box = document.querySelector(
     `article.cam-card[data-cam="${CSS.escape(id)}"] [data-preview-box]`,
   ) as HTMLElement | null;
@@ -1069,6 +1063,10 @@ function softPatchSnapshot(a: BridgeSnapshot, b: BridgeSnapshot): boolean {
       if (meter) meter.classList.toggle('on', liveUi);
       const box = card.querySelector('[data-preview-box]');
       if (box) box.classList.toggle('live', liveUi);
+      // idle이면 캐시 프레임 제거 — 다음 render에서 「신호 대기」
+      if (!liveUi && y.led === 'idle') {
+        latestPreviewJpeg.delete(id);
+      }
     }
 
     const resEl = card.querySelector('[data-m="res"]');
@@ -1087,23 +1085,7 @@ function softPatchSnapshot(a: BridgeSnapshot, b: BridgeSnapshot): boolean {
       const warn = i >= 6;
       span.className = on ? (warn ? 'warn' : 'active') : '';
     });
-
-    if (y.previewJpeg && y.previewJpeg !== x.previewJpeg) {
-      const box = card.querySelector('[data-preview-box]');
-      if (!box) return false;
-      let img = box.querySelector(
-        `img.preview-frame[data-preview="${CSS.escape(id)}"]`,
-      ) as HTMLImageElement | null;
-      if (!img) {
-        box.classList.add('has-frame');
-        box.innerHTML = `<img class="preview-frame" data-preview="${esc(id)}" alt="" />`;
-        img = box.querySelector('img.preview-frame') as HTMLImageElement | null;
-      }
-      if (!img) return false;
-      img.src = y.previewJpeg;
-    } else if (!y.previewJpeg && x.previewJpeg) {
-      return false;
-    }
+    // JPEG는 bridge:preview → latestPreviewJpeg 만 갱신 (스냅샷에 없음)
   }
   return true;
 }

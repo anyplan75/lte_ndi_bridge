@@ -37,10 +37,36 @@ const NDI_H = 720;
 const NDI_FPS = 15;
 /**
  * 카드 JPEG 프리뷰 최소 간격(ms).
- * 1500ms/400ms soft-patch만으로는 버튼 클릭 때만 갱신되는 스틸처럼 보임.
- * 전용 preview IPC + 비동기·previewBusy로 stdout 적체를 막으면서 ~5fps 연속 동기.
+ * 전용 preview IPC + 작은 비트맵 인코딩·previewBusy로 stdout 적체를 막으면서 ~5fps 연속 동기.
+ * (1280×720 nativeImage는 메인 정체 → 프레임이 첫 장에서 멈춘 것처럼 보임)
  */
 const PREVIEW_INTERVAL_MS = 200;
+const PREVIEW_W = 320;
+const PREVIEW_H = 180;
+
+/** BGRA 최근접 축소 — nativeImage에 풀프레임을 넣지 않기 위함 */
+function downscaleBgraNearest(
+  src: Buffer,
+  sw: number,
+  sh: number,
+  dw: number,
+  dh: number,
+): Buffer {
+  const out = Buffer.alloc(dw * dh * 4);
+  for (let y = 0; y < dh; y++) {
+    const sy = Math.floor((y * sh) / dh);
+    for (let x = 0; x < dw; x++) {
+      const sx = Math.floor((x * sw) / dw);
+      const si = (sy * sw + sx) * 4;
+      const di = (y * dw + x) * 4;
+      out[di] = src[si]!;
+      out[di + 1] = src[si + 1]!;
+      out[di + 2] = src[si + 2]!;
+      out[di + 3] = src[si + 3]!;
+    }
+  }
+  return out;
+}
 
 /**
  * MediaMTX SRT/RTMP read → ffmpeg decode → NDI (koffi + Processing.NDI.Lib).
@@ -723,17 +749,16 @@ export class ChannelRunner {
     if (now - this.lastPreviewAt < PREVIEW_INTERVAL_MS) return;
     this.previewBusy = true;
     this.lastPreviewAt = now;
-    const frameCopy = Buffer.from(bgra);
+    // 풀 1280×720 nativeImage+resize는 메인 정체로 프리뷰가 스틸이 됨 → 먼저 축소
+    const small = downscaleBgraNearest(bgra, NDI_W, NDI_H, PREVIEW_W, PREVIEW_H);
     setImmediate(() => {
       try {
-        const img = nativeImage.createFromBitmap(frameCopy, {
-          width: NDI_W,
-          height: NDI_H,
+        const img = nativeImage.createFromBitmap(small, {
+          width: PREVIEW_W,
+          height: PREVIEW_H,
         });
         if (img.isEmpty()) return;
-        // 작은 썸네일·낮은 품질로 인코딩 부담↓ (메인 스레드 정체→Cam RST 방지)
-        const thumb = img.resize({ width: 320, height: 180, quality: 'good' });
-        const jpeg = thumb.toJPEG(42);
+        const jpeg = img.toJPEG(50);
         if (!jpeg.length) return;
         this.onEvent({
           type: 'preview',
