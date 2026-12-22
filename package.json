@@ -16,6 +16,7 @@
     "pack:mac-dmg": "npm run build && electron-builder --mac dmg --x64 --arm64",
     "pack:mas": "npm run build && electron-builder --mac mas",
     "pack:win": "npm run build && electron-builder --win portable --x64 && node scripts/copy-exe-win.js",
+    "pack:win-setup": "npm run build && electron-builder --win nsis --x64 && node scripts/copy-exe-win.js",
     "pack:win-dir": "npm run build && electron-builder --win dir --x64 && node scripts/copy-exe-win-dir.js",
     "vendor:install": "bash scripts/install-vendor.sh",
     "login:server": "bash scripts/start-login-server.sh",
@@ -131,7 +132,12 @@
     "portable": {
       "artifactName": "LTE-NDI-Bridge-${version}-portable.exe"
     },
-    "buildVersion": "36"
+    "nsis": {
+      "artifactName": "LTE-NDI-Bridge-${version}-setup.exe",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "buildVersion": "37"
   },
   "allowScripts": {
     "electron@33.4.11": true,
