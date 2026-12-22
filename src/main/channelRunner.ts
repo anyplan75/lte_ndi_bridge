@@ -1,6 +1,7 @@
 import { ChildProcess, spawn, spawnSync } from 'child_process';
 import { nativeImage } from 'electron';
-import type { ChannelId, ChannelLed, ChannelStats, LatencyMs } from '../shared/types';
+import type { ChannelId, ChannelLed, ChannelStats, LatencyMs, OutputLock } from '../shared/types';
+import { estimateDelayMs } from '../shared/intercomJoin';
 import { resolveBinary } from './paths';
 import { NdiBgraSender, ndiAvailable, prependNdiLibDir } from './ndiSend';
 
@@ -30,19 +31,16 @@ export type RunnerEvent =
 /** 폰/현장 Cam이 자주 쓰는 path 별칭 (라벨 CAM→cam QR 등) */
 const PHONE_PATH_ALIASES = ['iphone', 'galaxy', 'android', 'cam', 'cam1', 'cam2', 'cam3'];
 
-/** NDI 송출 고정 해상도 (BGRA 프레임 크기 안정화) */
+/** 가로 고정 기본. 세로 고정이면 러너가 720×1280으로 바꿈 */
 const NDI_W = 1280;
 const NDI_H = 720;
-/** MediaMTX reader too slow 완화: 디코드 목표 15fps (UI·OBS용으로 충분) */
-const NDI_FPS = 15;
+/** 저지연: 25fps. 너무 느린 리더는 최신 프레임만 남김 */
+const NDI_FPS = 25;
 /**
  * 카드 JPEG 프리뷰 최소 간격(ms).
- * 전용 preview IPC + 작은 비트맵 인코딩·previewBusy로 stdout 적체를 막으면서 ~5fps 연속 동기.
- * (1280×720 nativeImage는 메인 정체 → 프레임이 첫 장에서 멈춘 것처럼 보임)
+ * 전용 preview IPC + 작은 비트맵 인코딩·previewBusy로 stdout 적체를 막으면서 연속 동기.
  */
-const PREVIEW_INTERVAL_MS = 200;
-const PREVIEW_W = 320;
-const PREVIEW_H = 180;
+const PREVIEW_INTERVAL_MS = 120;
 
 /** BGRA 최근접 축소 — nativeImage에 풀프레임을 넣지 않기 위함 */
 function downscaleBgraNearest(
@@ -82,6 +80,11 @@ export class ChannelRunner {
   private authFailed = false;
   private udpPort: number;
   private stats: ChannelStats = { resolution: '—', fps: 0, bitrateKbps: 0 };
+  private outW = NDI_W;
+  private outH = NDI_H;
+  private previewW = 320;
+  private previewH = 180;
+  private lastFrameAt = 0;
   private frameBuf = Buffer.alloc(0);
   private lastPathBytes = 0;
   private lastPathBytesAt = 0;
@@ -108,15 +111,36 @@ export class ChannelRunner {
     private readonly ndiName: string,
     private readonly getReadUrl: () => string,
     private readonly latencyMs: () => LatencyMs,
+    private readonly outputLock: () => OutputLock,
     private readonly onEvent: (e: RunnerEvent) => void,
     udpPort: number,
   ) {
     this.udpPort = udpPort;
+    this.applyOutputLock();
+  }
+
+  private applyOutputLock(): void {
+    if (this.outputLock() === 'portrait') {
+      this.outW = 720;
+      this.outH = 1280;
+      this.previewW = 180;
+      this.previewH = 320;
+    } else {
+      this.outW = 1280;
+      this.outH = 720;
+      this.previewW = 320;
+      this.previewH = 180;
+    }
+  }
+
+  private delayMs(): number {
+    return estimateDelayMs(this.latencyMs());
   }
 
   start(): void {
     this.stopping = false;
     this.authFailed = false;
+    this.applyOutputLock();
     prependNdiLibDir();
     void this.loop();
   }
@@ -161,13 +185,14 @@ export class ChannelRunner {
     },
   ): void {
     this.publisherReady = true;
-    let resolution = `${NDI_W}x${NDI_H}`;
+    let resolution = `${this.outW}x${this.outH}`;
     const t0 = data?.tracks2?.[0]?.codecProps;
     if (t0?.width && t0?.height) resolution = `${t0.width}x${t0.height}`;
     this.stats = {
       resolution,
       fps: this.stats.fps || NDI_FPS,
       bitrateKbps: this.stats.bitrateKbps || 0,
+      delayMs: this.delayMs(),
     };
     this.setLed('streaming', { force: true });
     this.onEvent({ type: 'stats', stats: this.stats });
@@ -178,7 +203,7 @@ export class ChannelRunner {
   private markPublisherGone(): void {
     this.publisherReady = false;
     if (this.stats.bitrateKbps !== 0 || this.stats.fps !== 0) {
-      this.stats = { resolution: this.stats.resolution, fps: 0, bitrateKbps: 0 };
+      this.stats = { resolution: this.stats.resolution, fps: 0, bitrateKbps: 0, delayMs: this.delayMs() };
       this.onEvent({ type: 'stats', stats: this.stats });
     }
     this.lastPathBytes = 0;
@@ -254,14 +279,14 @@ export class ChannelRunner {
     try {
       this.ndi = new NdiBgraSender({
         name: this.ndiName,
-        width: NDI_W,
-        height: NDI_H,
+        width: this.outW,
+        height: this.outH,
         fpsN: NDI_FPS,
         fpsD: 1,
       });
       this.onEvent({
         type: 'log',
-        line: `[${this.id}] NDI 송신 시작 → "${this.ndiName}" (${NDI_W}x${NDI_H}@${NDI_FPS}) · 재연결 시 유지`,
+        line: `[${this.id}] NDI 송신 시작 → "${this.ndiName}" (${this.outW}x${this.outH}@${NDI_FPS}) · 재연결 시 유지`,
       });
       return true;
     } catch (e) {
@@ -457,21 +482,29 @@ export class ChannelRunner {
       const pull = this.pickLocalPull(effectiveReadUrl);
       const timeoutArgs =
         pull.via === 'rtmp' || pull.url.startsWith('rtmp://')
-          ? (['-rw_timeout', '15000000'] as string[])
+          ? (['-rw_timeout', '8000000'] as string[])
+          : [];
+      // ffmpeg RTMP 기본 버퍼 3000ms가 체감 지연의 큰 원인
+      const rtmpLowDelay =
+        pull.via === 'rtmp' || pull.url.startsWith('rtmp://')
+          ? (['-rtmp_buffer', '100', '-rtmp_live', '-1'] as string[])
           : [];
       const inputArgs = [
         ...pull.extraArgs,
+        ...rtmpLowDelay,
         '-fflags',
-        '+genpts+igndts',
+        'nobuffer',
         '-flags',
         'low_delay',
+        '-max_delay',
+        '0',
         ...timeoutArgs,
         '-probesize',
-        '2000000',
+        '32768',
         '-analyzeduration',
-        '1000000',
+        '0',
         '-thread_queue_size',
-        '512',
+        '8',
         '-i',
         pull.url,
       ];
@@ -512,7 +545,20 @@ export class ChannelRunner {
       if (this.stopping || this.authFailed || gen !== this.loopGen) return;
       this.spawnFfmpegToNdi(
         ffmpeg,
-        ['-fflags', 'nobuffer', '-flags', 'low_delay', '-i', `udp://127.0.0.1:${this.udpPort}`],
+        [
+          '-fflags',
+          'nobuffer',
+          '-flags',
+          'low_delay',
+          '-max_delay',
+          '0',
+          '-probesize',
+          '32768',
+          '-analyzeduration',
+          '0',
+          '-i',
+          `udp://127.0.0.1:${this.udpPort}`,
+        ],
         gen,
       );
     }, 400);
@@ -550,7 +596,7 @@ export class ChannelRunner {
         return {
           url: `rtsp://127.0.0.1:8554/${path}`,
           via: 'rtsp',
-          extraArgs: ['-rtsp_transport', 'tcp'],
+          extraArgs: ['-rtsp_transport', 'tcp', '-reorder_queue_size', '0'],
         };
       }
       return {
@@ -588,7 +634,7 @@ export class ChannelRunner {
   ): void {
     if (!this.ndi || gen !== this.loopGen) return;
     const frameBytes = this.ndi.frameBytes;
-    const vf = `fps=${NDI_FPS},scale=${NDI_W}:${NDI_H}:force_original_aspect_ratio=decrease,pad=${NDI_W}:${NDI_H}:(ow-iw)/2:(oh-ih)/2:black,format=bgra`;
+    const vf = `fps=${NDI_FPS},scale=${this.outW}:${this.outH}:force_original_aspect_ratio=decrease,pad=${this.outW}:${this.outH}:(ow-iw)/2:(oh-ih)/2:black,format=bgra`;
 
     const args = [
       '-hide_banner',
@@ -596,12 +642,16 @@ export class ChannelRunner {
       'warning',
       ...inputArgs,
       '-an',
+      '-vsync',
+      'drop',
       '-vf',
       vf,
       '-f',
       'rawvideo',
       '-pix_fmt',
       'bgra',
+      '-flush_packets',
+      '1',
       'pipe:1',
     ];
 
@@ -645,10 +695,12 @@ export class ChannelRunner {
             this.publisherReady = true;
             this.notePullResult(true);
             this.setLed('streaming', { force: true });
+            this.lastFrameAt = Date.now();
             this.stats = {
-              resolution: `${NDI_W}x${NDI_H}`,
+              resolution: `${this.outW}x${this.outH}`,
               fps: NDI_FPS,
               bitrateKbps: this.stats.bitrateKbps || 0,
+              delayMs: this.delayMs(),
             };
             this.onEvent({ type: 'clear_error' });
             this.onEvent({ type: 'stats', stats: this.stats });
@@ -667,7 +719,7 @@ export class ChannelRunner {
             const fps = Math.round((frames * 1000) / elapsed);
             frames = 0;
             lastStat = now;
-            this.stats = { ...this.stats, fps };
+            this.stats = { ...this.stats, fps, delayMs: this.delayMs() };
             this.onEvent({ type: 'stats', stats: this.stats });
             void this.refreshBitrateFromMediamtx(pathName);
           }
@@ -750,12 +802,12 @@ export class ChannelRunner {
     this.previewBusy = true;
     this.lastPreviewAt = now;
     // 풀 1280×720 nativeImage+resize는 메인 정체로 프리뷰가 스틸이 됨 → 먼저 축소
-    const small = downscaleBgraNearest(bgra, NDI_W, NDI_H, PREVIEW_W, PREVIEW_H);
+    const small = downscaleBgraNearest(bgra, this.outW, this.outH, this.previewW, this.previewH);
     setImmediate(() => {
       try {
         const img = nativeImage.createFromBitmap(small, {
-          width: PREVIEW_W,
-          height: PREVIEW_H,
+          width: this.previewW,
+          height: this.previewH,
         });
         if (img.isEmpty()) return;
         const jpeg = img.toJPEG(50);
@@ -800,8 +852,9 @@ export class ChannelRunner {
         if (bitrateKbps >= 0) {
           this.stats = {
             ...this.stats,
-            resolution: this.stats.resolution === '—' ? `${NDI_W}x${NDI_H}` : this.stats.resolution,
+            resolution: this.stats.resolution === '—' ? `${this.outW}x${this.outH}` : this.stats.resolution,
             bitrateKbps,
+            delayMs: this.delayMs(),
           };
           this.onEvent({ type: 'stats', stats: this.stats });
           if (bitrateKbps > 0) this.setLed('streaming', { force: true });

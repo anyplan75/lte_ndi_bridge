@@ -2,8 +2,10 @@
 # 실제 배포 시 authInternalUsers.*.pass 를 채워 /opt/lte-relay/mediamtx.yml 로 올립니다.
 # 공개 RTMP: OCI가 1935를 막으면 호스트 5678→1935 포트맵(run.sh) + Bridge DEFAULT_RELAY.rtmpPort=5678
 logLevel: info
-readTimeout: 20s
-writeTimeout: 20s
+readTimeout: 10s
+writeTimeout: 10s
+# 느린 리더 송신 큐. 기본 512는 수 초 지연이 될 수 있음 (서버 반영은 배포 때)
+writeQueueSize: 64
 
 authMethod: internal
 authInternalUsers:
@@ -36,7 +38,7 @@ rtmp: true
 rtmpAddress: :1935
 srt: true
 srtAddress: :8890
-srtMinLatency: 120ms
+srtMinLatency: 80ms
 rtsp: true
 rtspAddress: :8554
 hls: false

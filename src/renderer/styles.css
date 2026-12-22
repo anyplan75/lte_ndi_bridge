@@ -324,6 +324,38 @@ body {
   padding: 0 12px;
 }
 
+.cam-preview.portrait {
+  aspect-ratio: 9 / 16;
+  max-height: 280px;
+  margin: 0 auto;
+}
+
+.intercom-float {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  z-index: 40;
+  min-width: 280px;
+  max-width: min(640px, 92vw);
+  background: rgba(12, 14, 20, 0.92);
+  border: 1px solid #3b82f6;
+  border-radius: 10px;
+  padding: 10px 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+.intercom-float-status {
+  font-size: 11px;
+  color: var(--mute);
+  margin-bottom: 4px;
+}
+.intercom-float-msg {
+  font-size: 16px;
+  line-height: 1.35;
+  color: #fff;
+}
+
 .cam-preview {
   position: relative;
   aspect-ratio: 16 / 9;

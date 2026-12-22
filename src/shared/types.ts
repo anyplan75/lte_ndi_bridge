@@ -5,7 +5,21 @@ import { defaultConnections } from './devicePresets';
 /** 브리지 모드 */
 export type BridgeMode = 'direct' | 'relay-default' | 'relay-custom';
 
-export type LatencyMs = 250 | 500 | 1000;
+export type LatencyMs = 120 | 250 | 500 | 1000;
+
+/** Bridge NDI·미리보기 출력 방향. 시작 전에 고름 */
+export type OutputLock = 'landscape' | 'portrait';
+
+/** 스마트인터컴 소속 — 기존 앱 게스트 입장과 같은 선택지 */
+export type IntercomAffiliation =
+  | 'video'
+  | 'audio'
+  | 'lighting'
+  | 'floor'
+  | 'crew-video'
+  | 'crew-audio'
+  | 'crew-lighting'
+  | 'crew-floor';
 
 /** @deprecated 고정 2채널 — BridgeConnection.id 사용 */
 export type ChannelId = string;
@@ -16,6 +30,8 @@ export interface ChannelStats {
   resolution: string;
   fps: number;
   bitrateKbps: number;
+  /** 대략적인 화면 지연(ms). SRT 설정 + 파이프라인 추정 */
+  delayMs?: number;
 }
 
 export interface ChannelState {
@@ -68,6 +84,18 @@ export interface AppSettings {
   lastCompanyId?: CompanyId;
   /** 연결 추가 UI: 마지막 선택 제품(deviceType) */
   lastDeviceTypeId?: DeviceTypeId;
+  /** NDI·미리보기 가로/세로 고정 */
+  outputLock: OutputLock;
+  /** 스마트인터컴 플로팅 켜기 */
+  intercomEnabled: boolean;
+  /** 인터컴 닉네임(이름) */
+  intercomNickname: string;
+  /** 인터컴 소속 */
+  intercomAffiliation: IntercomAffiliation;
+  /**
+   * 초대 비밀번호 — 기기 electron-store에만 저장. 코드·git에 넣지 않음.
+   */
+  intercomInviteSecret: string;
 }
 
 /** 연결별 게시·읽기 URL */
@@ -93,6 +121,12 @@ export interface PublishUrls {
   readVidiuSrt: string;
 }
 
+export interface IntercomFloatMessage {
+  nickname: string;
+  text: string;
+  at: number;
+}
+
 export interface BridgeSnapshot {
   settings: AppSettings;
   channels: Record<string, ChannelState>;
@@ -100,12 +134,16 @@ export interface BridgeSnapshot {
   urls: PublishUrls;
   authBanner: string | null;
   localRelayRunning: boolean;
+  /** 대략 지연(헤더 표시) */
+  estimatedDelayMs: number;
+  intercomStatus: string;
+  intercomMessage: IntercomFloatMessage | null;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   /** 제품은 외부 LTE/5G Relay 전용. LAN Direct는 기본값에서 제외 */
   mode: 'relay-default',
-  latencyMs: 500,
+  latencyMs: 250,
   running: false,
   tenantId: '',
   token: '',
@@ -116,6 +154,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   directAdvertise: 'auto',
   lastCompanyId: 'apple',
   lastDeviceTypeId: 'iphone',
+  outputLock: 'landscape',
+  intercomEnabled: false,
+  intercomNickname: '',
+  intercomAffiliation: 'crew-video',
+  intercomInviteSecret: '',
 };
 
 /**

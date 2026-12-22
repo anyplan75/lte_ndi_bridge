@@ -4,8 +4,9 @@ out/
 release/
 *.log
 .DS_Store
-secrets/
+secrets/*
 !secrets/.gitkeep
+!secrets/intercom.example.json
 config/local.json
 EXE/
 vendor/darwin/bin/**

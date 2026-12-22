@@ -11,9 +11,12 @@ import {
   ChannelState,
   DEFAULT_SETTINGS,
   DEFAULT_RELAY,
+  IntercomFloatMessage,
 } from '../shared/types';
+import { estimateDelayMs } from '../shared/intercomJoin';
 import { buildConnectionUrls, buildUrls } from '../shared/urls';
 import { ChannelRunner } from './channelRunner';
+import { IntercomClient } from './intercomClient';
 import { LocalRelay } from './localRelay';
 import { preferNdiAdvertiseIp } from './ndiSend';
 import { detectNetwork } from './network';
@@ -34,7 +37,7 @@ function emptyChannel(conn: BridgeConnection): ChannelState {
   return {
     id: conn.id,
     led: 'idle',
-    stats: { resolution: '—', fps: 0, bitrateKbps: 0 },
+    stats: { resolution: '—', fps: 0, bitrateKbps: 0, delayMs: 0 },
     label: conn.label,
     deviceType: conn.deviceType,
     protocol: conn.protocol,
@@ -60,10 +63,23 @@ export class BridgeController {
   /** 연결별 UDP 중계 포트 (SRT→UDP 폴백용) */
   private udpPorts = new Map<string, number>();
   private nextUdp = 5611;
+  private intercom: IntercomClient;
+  private intercomStatus = '';
+  private intercomMessage: IntercomFloatMessage | null = null;
 
   constructor(emit: Emit, emitPreview: EmitPreview = () => undefined) {
     this.emit = emit;
     this.emitPreview = emitPreview;
+    this.intercom = new IntercomClient({
+      onStatus: (status) => {
+        this.intercomStatus = status;
+        this.push();
+      },
+      onMessage: (msg) => {
+        this.intercomMessage = msg;
+        this.push();
+      },
+    });
     this.store = new ElectronStore({
       name: 'lte-ndi-bridge-settings',
       defaults: DEFAULT_SETTINGS,
@@ -127,6 +143,9 @@ export class BridgeController {
       urls: buildUrls(this.settings, this.network),
       authBanner: this.authBanner,
       localRelayRunning: this.localRelay.running,
+      estimatedDelayMs: estimateDelayMs(this.settings.latencyMs),
+      intercomStatus: this.intercomStatus,
+      intercomMessage: this.intercomMessage,
     };
   }
 
@@ -183,8 +202,17 @@ export class BridgeController {
     this.syncChannelShells();
     this.persistSettings();
     this.push();
-    if (wasRunning && (partial.mode || partial.connections)) {
+    if (wasRunning && (partial.mode || partial.connections || partial.outputLock || partial.latencyMs)) {
       void this.restartRunners();
+    }
+    if (
+      wasRunning &&
+      (partial.intercomEnabled !== undefined ||
+        partial.intercomNickname !== undefined ||
+        partial.intercomAffiliation !== undefined ||
+        partial.intercomInviteSecret !== undefined)
+    ) {
+      void this.syncIntercom();
     }
     return this.getSnapshot();
   }
@@ -333,8 +361,29 @@ export class BridgeController {
     this.settings.running = true;
     this.persistSettings();
     await this.restartRunners();
+    await this.syncIntercom();
     this.push();
     return this.getSnapshot();
+  }
+
+  private async syncIntercom(): Promise<void> {
+    this.intercom.stop();
+    this.intercomMessage = null;
+    if (!this.settings.running || !this.settings.intercomEnabled) {
+      this.intercomStatus = this.settings.intercomEnabled ? '' : '';
+      this.push();
+      return;
+    }
+    try {
+      await this.intercom.start({
+        nickname: this.settings.intercomNickname,
+        affiliation: this.settings.intercomAffiliation,
+        inviteSecret: this.settings.intercomInviteSecret,
+      });
+    } catch (e) {
+      this.intercomStatus = e instanceof Error ? e.message : '인터컴 연결 실패';
+      this.push();
+    }
   }
 
   private async restartRunners(): Promise<void> {
@@ -361,6 +410,9 @@ export class BridgeController {
       this.channels[c.id] = emptyChannel(c);
     }
     this.localRelay.stop();
+    this.intercom.stop();
+    this.intercomStatus = '';
+    this.intercomMessage = null;
     this.authBanner = null;
     if (opts?.emit !== false) this.push();
     return this.getSnapshot();
@@ -380,6 +432,7 @@ export class BridgeController {
         return u.localReadUrl || u.readSrtUrl || '';
       },
       () => this.settings.latencyMs,
+      () => this.settings.outputLock,
       (ev) => {
         if (ev.type === 'led') {
           const next = { ...this.channels[id]!, led: ev.led };
