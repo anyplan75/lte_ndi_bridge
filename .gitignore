@@ -19,7 +19,12 @@ vendor/win32/lib/**
 !vendor/darwin/lib/.gitkeep
 !vendor/win32/bin/.gitkeep
 !vendor/win32/lib/.gitkeep
-.cursor/
+.cursor/*
+!.cursor/hooks.json
+!.cursor/hooks/
+!.cursor/hooks/block-deploy.py
+!.cursor/rules/
+!.cursor/rules/usage.mdc
 *.local.*
 .env
 .env.*
